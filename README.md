@@ -38,7 +38,7 @@ To show Frame Desktop inside your SteamVR library:
 3. In Steam or SteamVR, select **FrameDesktop**.
 4. Select **Play**.
 
-> **Note:** Launch Options remain empty. When SteamVR is active, Frame Desktop opens the VR desktop scene automatically. When SteamVR is closed, Frame Desktop starts in Standalone mode and shows the headset setup and pairing steps.
+> **Note:** Launch Options remain empty. When SteamVR is active, Frame Desktop opens the VR desktop scene automatically. When SteamVR is closed, Frame Desktop starts in Standalone mode and shows the headset setup and pairing steps. On first launch, Frame Desktop writes SteamVR artwork beside the executable and fills in missing Steam Library cards, hero banner, logo, and icon for your non-Steam shortcut (restart Steam once to load the new library artwork).
 
 ---
 
@@ -147,7 +147,7 @@ git push origin v0.1.0
 | `crates/client/` | Linux ARM64 OpenXR headset client and shared Material 3 UI modules |
 | `crates/protocol/` | Shared transport, cryptography, pairing, and rate logic |
 | `xtask/` | Release packager, binary dev-path scanner, and `SHA256SUMS` generator |
-| `assets/` | Compiled icon (`icon.ico`) and SteamVR library tile (`steamvr-460x215.png`) |
+| `assets/` | Compiled icon (`icon.ico`) and bundled Steam and SteamVR artwork PNGs |
 | `steam/` | SteamVR manifest templates and ARM64 headset launch script |
 | `.cargo/config.toml` | Cargo alias that enables `cargo xtask` commands |
 | `.github/workflows/build.yml` | GitHub Actions workflow for CI tests, executable builds, and releases |

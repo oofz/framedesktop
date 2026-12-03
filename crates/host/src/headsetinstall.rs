@@ -542,7 +542,12 @@ pub fn step_view(
 ) -> StepView {
     let (index, title, body, field) = match step {
         Step::DeveloperMode => (1, "Enable developer mode", "Steam Settings, System, Enable Developer Mode.", false),
-        Step::HeadsetPassword => (2, "Set a headset password", "In the Developer section, set the user password.", false),
+        Step::HeadsetPassword => (
+            2,
+            "Set a headset password",
+            "In the headset, open Settings, scroll down to Developer, scroll to User Password, and select Set User Password.",
+            false,
+        ),
         Step::ConfirmAddress => (3, "Confirm the address", "Keep the address this PC found, or type the one on the headset.", true),
         Step::TypePassword => (4, "Password for this copy", "Used for this operation, then forgotten.", true),
     };

@@ -37,9 +37,10 @@ pub fn quad_size(width_px: u32, height_px: u32, meters_wide: f32) -> (f32, f32) 
     (meters_wide, meters_wide * height_px as f32 / width)
 }
 
-pub fn manifest_json(exe: &str, image: &str) -> String {
+pub fn manifest_json(exe: &str, image: &str, capsule: &str) -> String {
     let exe = crate::brand::json_path(exe);
     let image = crate::brand::json_path(image);
+    let capsule = crate::brand::json_path(capsule);
     format!(
         r#"{{
   "source": "builtin",
@@ -50,6 +51,7 @@ pub fn manifest_json(exe: &str, image: &str) -> String {
       "binary_path_windows": "{exe}",
       "arguments": "",
       "image_path": "{image}",
+      "image_path_capsule": "{capsule}",
       "strings": {{
         "en_us": {{
           "name": "Frame Desktop"
@@ -185,8 +187,12 @@ pub(super) fn register_manifest(vr: &Vr) -> Result<()> {
     let exe = std::env::current_exe().context("current exe")?;
     let dir = exe.parent().context("exe directory")?;
     let path = dir.join("framedesktop.scene.vrmanifest");
-    let tile = crate::brand::install_tile(dir)?;
-    let json = manifest_json(&exe.display().to_string(), &tile.display().to_string());
+    let (tile, capsule) = crate::brand::install_sidecar_art(dir)?;
+    let json = manifest_json(
+        &exe.display().to_string(),
+        &tile.display().to_string(),
+        &capsule.display().to_string(),
+    );
     std::fs::write(&path, json).with_context(|| format!("write {}", path.display()))?;
     let c_path = c_string(&path.display().to_string())?;
     let key = c_string(APP_KEY)?;

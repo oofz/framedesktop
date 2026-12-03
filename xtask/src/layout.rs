@@ -16,8 +16,13 @@ pub const CLIENT_BIN: &str = "frame/framedesktop-client";
 /// Kept in `assets/branding` but not store uploads: capsule sizes Steamworks
 /// stopped accepting in August 2024, and the SteamVR tile, which ships in the
 /// Windows depot instead.
-const NOT_STORE_ART: [&str; 4] =
-    ["header-460x215.png", "capsule-small-231x87.png", "capsule-main-616x353.png", "steamvr-460x215.png"];
+const NOT_STORE_ART: [&str; 5] = [
+    "header-460x215.png",
+    "capsule-small-231x87.png",
+    "capsule-main-616x353.png",
+    "steamvr-460x215.png",
+    "library-hero-1920x620.png",
+];
 
 pub struct Artifacts {
     pub host: PathBuf,
@@ -39,6 +44,7 @@ pub fn write(root: &Path, artifacts: &Artifacts) -> Result<PathBuf> {
 
     copy(&artifacts.host, &out.join(HOST_EXE))?;
     copy(&assets.join("steamvr-460x215.png"), &out.join("windows/frame-desktop-tile.png"))?;
+    copy(&assets.join("steam-capsule-600x900.png"), &out.join("windows/frame-desktop-capsule.png"))?;
     copy(&steam.join("framedesktop.vrmanifest"), &out.join("windows/framedesktop.vrmanifest"))?;
     copy(&steam.join("framedesktop.scene.vrmanifest"), &out.join("windows/framedesktop.scene.vrmanifest"))?;
 

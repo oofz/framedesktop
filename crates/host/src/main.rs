@@ -328,10 +328,26 @@ fn run() -> Result<()> {
         )
     };
 
-    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(|exe| exe.parent()) {
-        if let Err(err) = brand::install_tile(dir) {
-            devlog::error(format!("steamvr tile: {err:#}"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            match brand::install_sidecar_art(dir) {
+                Ok((tile, capsule)) => {
+                    let manifest_path = dir.join("framedesktop.scene.vrmanifest");
+                    let json = scene::manifest_json(
+                        &exe.display().to_string(),
+                        &tile.display().to_string(),
+                        &capsule.display().to_string(),
+                    );
+                    if std::fs::read_to_string(&manifest_path).ok().as_deref() != Some(json.as_str()) {
+                        if let Err(err) = std::fs::write(&manifest_path, json) {
+                            devlog::error(format!("steamvr manifest: {err:#}"));
+                        }
+                    }
+                }
+                Err(err) => devlog::error(format!("steamvr art: {err:#}")),
+            }
         }
+        brand::install_steam_grid_art(&exe);
     }
     let app = App { stop: stop.clone(), lines: lines.clone(), want_key: want_key.clone(), hub: hub.clone() };
     if stream_mode && resume_scene {

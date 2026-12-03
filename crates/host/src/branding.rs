@@ -89,15 +89,19 @@ fn ico_directory_points_at_each_png() {
 fn branding_pngs() {
     std::fs::create_dir_all(out_dir()).unwrap();
     let mut entries = Vec::new();
+    let flat_assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     for size in ICON_SIZES {
         let png = encode_png(size, size, &brand::icon_rgba(size));
         write(&format!("icon-{size}.png"), &png);
+        if size == 256 {
+            std::fs::write(flat_assets.join("steam-icon-256.png"), &png).unwrap();
+        }
         if size <= ICO_MAX {
             entries.push((size, png));
         }
     }
     write("icon.ico", &ico(&entries));
-    std::fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon.ico"), &ico(&entries)).unwrap();
+    std::fs::write(flat_assets.join("icon.ico"), &ico(&entries)).unwrap();
 
     let source = out_dir().join("source");
     let wide = decode_png(&source.join("sky-wide.png"));
@@ -108,10 +112,15 @@ fn branding_pngs() {
         let png = encode_png(art.w, art.h, &rgba);
         write(art.file, &png);
         if art.file == card::STEAMVR_TILE {
-            let flat = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets").join(card::STEAMVR_TILE);
-            std::fs::write(&flat, &png).unwrap();
+            std::fs::write(flat_assets.join(card::STEAMVR_TILE), &png).unwrap();
             let depot = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../steam").join(crate::brand::TILE_NAME);
             std::fs::write(&depot, &png).unwrap();
+        } else if art.file == "library-capsule-600x900.png" {
+            std::fs::write(flat_assets.join("steam-capsule-600x900.png"), &png).unwrap();
+        } else if art.file == "library-hero-1920x620.png" {
+            std::fs::write(flat_assets.join("steam-hero-1920x620.png"), &png).unwrap();
+        } else if art.file == "library-logo-1280x360.png" {
+            std::fs::write(flat_assets.join("steam-logo-1280x360.png"), &png).unwrap();
         }
     }
     store_capsules();
@@ -125,8 +134,13 @@ fn store_capsules() {
     let source = out_dir().join("source");
     let wide = decode_png(&source.join("sky-wide.png"));
     let tall = decode_png(&source.join("sky-tall.png"));
+    let flat_assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     for art in card::STORE_CAPSULES {
         let sky = if art.h > art.w { &tall } else { &wide };
-        write(art.file, &encode_png(art.w, art.h, &card::render(art, sky)));
+        let png = encode_png(art.w, art.h, &card::render(art, sky));
+        write(art.file, &png);
+        if art.file == "header-920x430.png" {
+            std::fs::write(flat_assets.join("steam-header-920x430.png"), &png).unwrap();
+        }
     }
 }

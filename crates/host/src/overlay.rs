@@ -91,9 +91,10 @@ pub fn test_card_pixel(x: u32, y: u32) -> [u8; 4] {
     px
 }
 
-pub fn manifest_json(exe: &str, image: &str) -> String {
+pub fn manifest_json(exe: &str, image: &str, capsule: &str) -> String {
     let exe = crate::brand::json_path(exe);
     let image = crate::brand::json_path(image);
+    let capsule = crate::brand::json_path(capsule);
     format!(
         r#"{{
   "source": "builtin",
@@ -105,6 +106,7 @@ pub fn manifest_json(exe: &str, image: &str) -> String {
       "arguments": "--overlay",
       "is_dashboard_overlay": true,
       "image_path": "{image}",
+      "image_path_capsule": "{capsule}",
       "strings": {{
         "en_us": {{
           "name": "Frame Desktop"
@@ -204,8 +206,12 @@ fn register_manifest(vr: &Vr) -> Result<()> {
     let exe = std::env::current_exe().context("current exe")?;
     let dir = exe.parent().context("exe directory")?;
     let path = dir.join("framedesktop.vrmanifest");
-    let tile = crate::brand::install_tile(dir)?;
-    let json = manifest_json(&exe.display().to_string(), &tile.display().to_string());
+    let (tile, capsule) = crate::brand::install_sidecar_art(dir)?;
+    let json = manifest_json(
+        &exe.display().to_string(),
+        &tile.display().to_string(),
+        &capsule.display().to_string(),
+    );
     std::fs::write(&path, json).with_context(|| format!("write {}", path.display()))?;
     let c_path = c_string(&path.display().to_string())?;
     unsafe {
@@ -503,11 +509,17 @@ mod tests {
 
     #[test]
     fn manifest_is_an_overlay_app() {
-        let json = manifest_json(r"C:\Program Files\FrameDesktop\FrameDesktop.exe", r"C:\Program Files\FrameDesktop\frame-desktop-tile.png");
+        let json = manifest_json(
+            r"C:\Program Files\FrameDesktop\FrameDesktop.exe",
+            r"C:\Program Files\FrameDesktop\frame-desktop-tile.png",
+            r"C:\Program Files\FrameDesktop\frame-desktop-capsule.png",
+        );
         assert!(json.contains("\"is_dashboard_overlay\": true"));
         assert!(json.contains("--overlay"));
         assert!(json.contains("framedesktop.desktop"));
         assert!(json.contains("C:\\\\Program Files\\\\FrameDesktop\\\\FrameDesktop.exe"));
         assert!(json.contains("frame-desktop-tile.png"));
+        assert!(json.contains("\"image_path_capsule\":"));
+        assert!(json.contains("frame-desktop-capsule.png"));
     }
 }

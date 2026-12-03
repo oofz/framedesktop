@@ -7,6 +7,7 @@
       "binary_path_windows": "FrameDesktop.exe",
       "arguments": "--overlay",
       "image_path": "frame-desktop-tile.png",
+      "image_path_capsule": "frame-desktop-capsule.png",
       "is_dashboard_overlay": true,
       "strings": {
         "en_us": {

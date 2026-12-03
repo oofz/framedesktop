@@ -34,6 +34,7 @@ use hands::*;
 use icons::*;
 use math::*;
 use pointer::*;
+pub use session::manifest_json;
 use session::*;
 
 pub const APP_KEY: &str = "framedesktop.scene";
@@ -755,13 +756,19 @@ mod tests {
 
     #[test]
     fn manifest_is_a_scene_app() {
-        let json = manifest_json(r"C:\Program Files\FrameDesktop\FrameDesktop.exe", r"C:\Program Files\FrameDesktop\frame-desktop-tile.png");
+        let json = manifest_json(
+            r"C:\Program Files\FrameDesktop\FrameDesktop.exe",
+            r"C:\Program Files\FrameDesktop\frame-desktop-tile.png",
+            r"C:\Program Files\FrameDesktop\frame-desktop-capsule.png",
+        );
         assert!(json.contains("\"arguments\": \"\""));
         assert!(!json.contains("--scene"));
         assert!(json.contains("framedesktop.scene"));
         assert!(!json.contains("is_dashboard_overlay"));
         assert!(json.contains("C:\\\\Program Files\\\\FrameDesktop\\\\FrameDesktop.exe"));
         assert!(json.contains("frame-desktop-tile.png"));
+        assert!(json.contains("\"image_path_capsule\":"));
+        assert!(json.contains("frame-desktop-capsule.png"));
         assert!(json.contains("Frame Desktop"));
         assert!(!json.contains("Room"));
     }

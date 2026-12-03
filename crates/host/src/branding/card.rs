@@ -34,12 +34,13 @@ pub struct Art {
     pub layout: Layout,
 }
 
-pub const ALL: [Art; 7] = [
+pub const ALL: [Art; 8] = [
     Art { file: STEAMVR_TILE, w: 460, h: 215, layout: Layout::Row },
     Art { file: "header-460x215.png", w: 460, h: 215, layout: Layout::Row },
     Art { file: "capsule-small-231x87.png", w: 231, h: 87, layout: Layout::Row },
     Art { file: "capsule-main-616x353.png", w: 616, h: 353, layout: Layout::Row },
     Art { file: "library-capsule-600x900.png", w: 600, h: 900, layout: Layout::Stack },
+    Art { file: "library-hero-1920x620.png", w: 1920, h: 620, layout: Layout::Sky },
     Art { file: "library-hero-3840x1240.png", w: 3840, h: 1240, layout: Layout::Sky },
     Art { file: "library-logo-1280x360.png", w: 1280, h: 360, layout: Layout::Logo },
 ];
