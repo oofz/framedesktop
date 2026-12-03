@@ -151,3 +151,9 @@ git push origin v0.1.0
 | `steam/` | SteamVR manifest templates and ARM64 headset launch script |
 | `.cargo/config.toml` | Cargo alias that enables `cargo xtask` commands |
 | `.github/workflows/build.yml` | GitHub Actions workflow for CI tests, executable builds, and releases |
+
+---
+
+## License
+
+Frame Desktop is free and open-source software licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-or-later`). Bundled Roboto font files are licensed under the Apache License 2.0.

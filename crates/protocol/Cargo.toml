@@ -3,6 +3,7 @@ name = "framedesktop-protocol"
 version = "0.1.0"
 edition = "2021"
 description = "Frame Desktop stream packets"
+license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
