@@ -144,6 +144,10 @@ pub(super) struct DeskPointer {
     pub(super) placed: Option<(i32, i32)>,
     pub(super) seen: Option<(i32, i32)>,
     pub(super) yield_until: Option<Instant>,
+    /// Short grace window after physical mouse motion before laser aim movement can reclaim.
+    pub(super) yield_grace_until: Option<Instant>,
+    /// Laser desktop point when the physical mouse took over, so a resting controller stays yielded.
+    pub(super) yield_anchor: Option<(i32, i32)>,
     /// Per-hand aim after tremor is taken out. Reset when the ray leaves the desktop.
     aim: [AimSoft; 2],
     /// Fractional vertical wheel notches accumulated from thumbstick Y.
@@ -509,6 +513,11 @@ fn scroll_wheel_delta(accum: &mut f32, stick_y: f32, dt: f32, allowed: bool) -> 
     (notches as i32 * WHEEL_DELTA).clamp(-1200, 1200) as i16
 }
 
+const PHYSICAL_MOUSE_MOVE_PX: i32 = 4;
+const PHYSICAL_MOUSE_HOLD: Duration = Duration::from_secs(30);
+const PHYSICAL_MOUSE_GRACE: Duration = Duration::from_millis(1200);
+const LASER_RECLAIM_MOVE_PX: i32 = 32;
+
 pub(super) fn aim_mouse(
     capture: &Capture,
     px_w: u32,
@@ -520,22 +529,6 @@ pub(super) fn aim_mouse(
     dt: f32,
     allow_scroll: bool,
 ) {
-    let open = crate::state::WINDOW_OPEN.load(Ordering::Relaxed);
-    if open {
-        // A long pause belongs to the hidden window. Showing it returns the cursor to the controller.
-        if pointer.yield_until.is_some_and(|until| until.saturating_duration_since(Instant::now()) > Duration::from_secs(2)) {
-            pointer.yield_until = None;
-        }
-    } else if hands.iter().flatten().any(|hand| hand.trigger) {
-        pointer.yield_until = None;
-        pointer.placed = None;
-        pointer.seen = cursor_screen();
-    }
-    if laser_yields(pointer) {
-        release_pointer(pointer);
-        pointer.wheel_accum = 0.0;
-        return;
-    }
     let slot = if pointer.slot.is_some_and(|slot| hits[slot].is_some()) {
         pointer.slot
     } else if hits[1].is_some() {
@@ -545,6 +538,15 @@ pub(super) fn aim_mouse(
     } else {
         None
     };
+    let laser_hit = slot.and_then(|slot| hits[slot]);
+    let trigger_reclaim = (0..2).any(|s| {
+        hits[s].is_some() && hands[s].as_ref().is_some_and(|hand| hand.trigger) && !trigger_was[s]
+    });
+    if laser_yields(pointer, laser_hit, trigger_reclaim) {
+        release_pointer(pointer);
+        pointer.wheel_accum = 0.0;
+        return;
+    }
     let mut scrolled = false;
     if let Some(slot) = slot {
         if let Some((x, y)) = hits[slot] {
@@ -588,31 +590,75 @@ pub(super) fn aim_mouse(
     }
 }
 
-/// The laser must not fight the physical mouse. Any cursor motion we did not
-/// write, or the settings window and its menus, suspends injection briefly.
-pub(super) fn laser_yields(pointer: &mut DeskPointer) -> bool {
-    let now = Instant::now();
-    let pos = cursor_screen();
-    let moved = match (pointer.placed, pos) {
-        (Some(placed), Some(pos)) => (pos.0 - placed.0).abs() > 4 || (pos.1 - placed.1).abs() > 4,
-        (None, Some(pos)) => pointer.seen.is_some_and(|seen| (pos.0 - seen.0).abs() > 4 || (pos.1 - seen.1).abs() > 4),
+/// The laser must not fight the physical mouse. Cursor motion we did not write
+/// suspends injection until either the timer expires, the user pulls a VR
+/// trigger on the desktop, or the laser deliberately moves after a brief grace
+/// period. An open desktop settings window does not block VR pointer control.
+pub(super) fn laser_yields(
+    pointer: &mut DeskPointer,
+    laser_hit: Option<(i32, i32)>,
+    trigger_reclaim: bool,
+) -> bool {
+    update_laser_yield(pointer, Instant::now(), cursor_screen(), laser_hit, trigger_reclaim)
+}
+
+fn update_laser_yield(
+    pointer: &mut DeskPointer,
+    now: Instant,
+    cursor_pos: Option<(i32, i32)>,
+    laser_hit: Option<(i32, i32)>,
+    trigger_reclaim: bool,
+) -> bool {
+    let moved = match (pointer.placed, cursor_pos) {
+        (Some(placed), Some(pos)) => {
+            (pos.0 - placed.0).abs() > PHYSICAL_MOUSE_MOVE_PX
+                || (pos.1 - placed.1).abs() > PHYSICAL_MOUSE_MOVE_PX
+        }
+        (None, Some(pos)) => pointer.seen.is_some_and(|seen| {
+            (pos.0 - seen.0).abs() > PHYSICAL_MOUSE_MOVE_PX
+                || (pos.1 - seen.1).abs() > PHYSICAL_MOUSE_MOVE_PX
+        }),
         _ => false,
     };
-    pointer.seen = pos;
+    pointer.seen = cursor_pos;
+
     if moved {
         pointer.placed = None;
-        let hold = if crate::state::WINDOW_OPEN.load(Ordering::Relaxed) {
-            Duration::from_millis(1200)
-        } else {
-            Duration::from_secs(30)
+        pointer.last = None;
+        pointer.yield_until = Some(now + PHYSICAL_MOUSE_HOLD);
+        pointer.yield_grace_until = Some(now + PHYSICAL_MOUSE_GRACE);
+        pointer.yield_anchor = laser_hit;
+        return true;
+    }
+
+    let yielding = pointer.yield_until.is_some_and(|until| now < until);
+    if !yielding {
+        pointer.yield_until = None;
+        pointer.yield_grace_until = None;
+        pointer.yield_anchor = None;
+        return false;
+    }
+
+    let aim_reclaim = pointer.yield_grace_until.is_none_or(|grace| now >= grace)
+        && match (pointer.yield_anchor, laser_hit) {
+            (Some(anchor), Some(hit)) => {
+                (hit.0 - anchor.0).abs() > LASER_RECLAIM_MOVE_PX
+                    || (hit.1 - anchor.1).abs() > LASER_RECLAIM_MOVE_PX
+            }
+            (None, Some(_)) => true,
+            (_, None) => false,
         };
-        pointer.yield_until = Some(now + hold);
-    }
-    if crate::hostui::pointer_is_for_the_user() {
+
+    if trigger_reclaim || aim_reclaim {
+        pointer.yield_until = None;
+        pointer.yield_grace_until = None;
+        pointer.yield_anchor = None;
         pointer.placed = None;
-        pointer.yield_until = Some(now + Duration::from_millis(1200));
+        pointer.last = None;
+        return false;
     }
-    pointer.yield_until.is_some_and(|until| now < until)
+
+    true
 }
 
 pub(super) fn cursor_screen() -> Option<(i32, i32)> {
@@ -898,5 +944,47 @@ mod tests {
         let _ = scroll_wheel_delta(&mut accum, 1.0, 0.05, true);
         assert_eq!(scroll_wheel_delta(&mut accum, 1.0, 0.05, false), 0, "blocked when menu/grip active");
         assert_eq!(accum, 0.0, "blocking clears leftover fractional scroll");
+    }
+
+    #[test]
+    fn laser_yield_respects_physical_mouse_and_reclaims_cleanly() {
+        let t0 = Instant::now();
+        let mut pointer = DeskPointer::default();
+
+        // First observation without prior cursor position never blocks VR mouse.
+        assert!(!update_laser_yield(&mut pointer, t0, Some((400, 300)), Some((400, 300)), false));
+
+        // Laser places cursor at (400, 300); tiny +/-2px rounding does not count as physical mouse motion.
+        pointer.last = Some((400, 300));
+        pointer.placed = Some((400, 300));
+        assert!(!update_laser_yield(&mut pointer, t0 + Duration::from_millis(16), Some((402, 299)), Some((400, 300)), false));
+
+        // Physical mouse moves to (600, 300) while controller rests at (400, 300): laser yields and clears stale last.
+        let t_move = t0 + Duration::from_millis(100);
+        assert!(update_laser_yield(&mut pointer, t_move, Some((600, 300)), Some((400, 300)), false));
+        assert_eq!(pointer.last, None);
+        assert_eq!(pointer.placed, None);
+
+        // Inside the 1.2s grace window, even deliberate laser motion stays yielded.
+        assert!(update_laser_yield(&mut pointer, t_move + Duration::from_millis(500), Some((600, 300)), Some((550, 300)), false));
+
+        // Past the 1.2s grace window, a resting controller with small jitter stays yielded.
+        assert!(update_laser_yield(&mut pointer, t_move + Duration::from_secs(3), Some((600, 300)), Some((405, 297)), false));
+
+        // Deliberate laser sweep (> 32px from resting anchor) after 1.2s stillness reclaims cursor automatically.
+        assert!(!update_laser_yield(&mut pointer, t_move + Duration::from_secs(3), Some((600, 300)), Some((500, 300)), false));
+        assert_eq!(pointer.last, None);
+
+        // Moving the physical mouse again yields, and a fresh VR trigger pull reclaims immediately even inside 1.2s.
+        let t_move2 = t_move + Duration::from_secs(4);
+        assert!(update_laser_yield(&mut pointer, t_move2, Some((700, 350)), Some((500, 300)), false));
+        assert!(!update_laser_yield(&mut pointer, t_move2 + Duration::from_millis(100), Some((700, 350)), Some((500, 300)), true));
+        assert_eq!(pointer.last, None);
+
+        // If the controller was pointed off-screen when the physical mouse moved, aiming onto the desktop after 1.2s reclaims.
+        let t_move3 = t_move2 + Duration::from_secs(1);
+        assert!(update_laser_yield(&mut pointer, t_move3, Some((800, 400)), None, false));
+        assert!(update_laser_yield(&mut pointer, t_move3 + Duration::from_millis(500), Some((800, 400)), Some((200, 200)), false));
+        assert!(!update_laser_yield(&mut pointer, t_move3 + Duration::from_millis(1300), Some((800, 400)), Some((200, 200)), false));
     }
 }

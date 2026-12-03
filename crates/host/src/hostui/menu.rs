@@ -70,34 +70,6 @@ pub(crate) fn open_field() -> Option<HWND> {
     Some(hwnd_of(menu.field))
 }
 
-/// Laser mouse stays off while the settings window or one of its menus has the user.
-pub(crate) fn pointer_is_for_the_user() -> bool {
-    if open_field().is_some() || action_visible() {
-        return true;
-    }
-    let foreground = unsafe { GetForegroundWindow() };
-    class_is_ours(foreground)
-}
-
-pub(crate) fn action_visible() -> bool {
-    let Ok(slot) = ACTION.lock() else { return false };
-    let Some(menu) = slot.as_ref() else { return false };
-    menu.hwnd != 0 && !menu.rows.is_empty() && unsafe { IsWindowVisible(hwnd_of(menu.hwnd)).as_bool() }
-}
-
-pub(crate) fn class_is_ours(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() {
-        return false;
-    }
-    let mut name = [0u16; 64];
-    let n = unsafe { GetClassNameW(hwnd, &mut name) };
-    if n <= 0 {
-        return false;
-    }
-    let class = String::from_utf16_lossy(&name[..n as usize]);
-    class == "FrameDesktopHost" || class == "FdMenu" || class == "FdAction"
-}
-
 pub(crate) fn take_foreground(hwnd: HWND) {
     unsafe {
         use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};

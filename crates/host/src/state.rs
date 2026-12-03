@@ -74,8 +74,7 @@ pub static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 pub static HEADSET_STATS: AtomicBool = AtomicBool::new(false);
 /// 1 asks the control thread to tell the headset to hide the strip, 2 to show it.
 pub static HEADSET_STATS_PUSH: AtomicU8 = AtomicU8::new(0);
-/// Desktop settings window is on screen. While it is hidden, the scene
-/// leaves the Windows cursor alone so the tray icon can be clicked.
+/// Desktop settings window is on screen.
 pub static WINDOW_OPEN: AtomicBool = AtomicBool::new(true);
 pub static CLIENT_CONNECTED: AtomicBool = AtomicBool::new(false);
 /// Stream host is waiting for a headset to enter the on-screen code.

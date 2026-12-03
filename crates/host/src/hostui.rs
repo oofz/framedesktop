@@ -35,7 +35,6 @@ mod sparkline;
 pub(crate) mod startup;
 mod widgets;
 
-pub(crate) use menu::pointer_is_for_the_user;
 pub use paint::repaint;
 use menu::*;
 use paint::*;
