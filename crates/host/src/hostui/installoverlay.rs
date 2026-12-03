@@ -190,13 +190,7 @@ fn hide_settings(parent: HWND) {
 }
 
 fn reveal_settings(parent: HWND) {
-    let sheet_open = super::SETTINGS_SHEET_OPEN.load(Ordering::Relaxed);
-    for id in covered_ids() {
-        if let Some(hwnd) = child(parent, id) {
-            let flag = if matches!(id, ID_LIGHT_MODE | ID_STARTUP | ID_FPS) && !sheet_open { SW_HIDE } else { SW_SHOW };
-            unsafe { let _ = ShowWindow(hwnd, flag); }
-        }
-    }
+    super::apply_sheet_visibility(parent);
     super::redraw::invalidate_all(parent);
 }
 

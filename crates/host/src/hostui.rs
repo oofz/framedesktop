@@ -193,6 +193,7 @@ pub(crate) static CHOICES: Mutex<ChoiceText> = Mutex::new(ChoiceText {
     audio: Vec::new(),
 });
 
+#[derive(Clone)]
 pub(crate) struct Layout {
     pub(crate) cards: Vec<RECT>,
     pub(crate) titles: Vec<(RECT, String)>,
@@ -214,7 +215,7 @@ pub(crate) struct Fonts {
 pub(crate) static FONTS: OnceLock<Fonts> = OnceLock::new();
 /// Owner-drawn buttons ignore BM_SETCHECK, so the startup switch keeps its own state.
 pub(crate) static STARTUP_ON: AtomicBool = AtomicBool::new(false);
-/// Start with Windows and Show frame rate live on the settings sheet, closed at launch.
+/// Light mode, Start with Windows, and Show frame rate live on the settings sheet, closed at launch.
 pub(crate) static SETTINGS_SHEET_OPEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
@@ -223,8 +224,11 @@ struct SheetGeom {
     width: i32,
     closed_h: i32,
     open_h: i32,
-    card: RECT,
-    title: (RECT, String),
+    btn_x: i32,
+    closed_btn_y: i32,
+    open_btn_y: i32,
+    main_layout: Layout,
+    sheet_layout: Layout,
 }
 
 static SHEET_GEOM: Mutex<Option<SheetGeom>> = Mutex::new(None);
@@ -361,6 +365,7 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
     tonal_button(hwnd, x, mode_y, half, field_h, ID_MODE_SCENE, "SteamVR", &body_font);
     tonal_button(hwnd, x + half + gap, mode_y, half, field_h, ID_MODE_STREAM, "Standalone", &body_font);
     y += mode_h + section;
+    let sheet_y = y;
 
     let status_h = px(dpi, LABEL_H);
     // Scene and dashboard mode have no stream counters, so the details
@@ -441,15 +446,16 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
     y += display_h + section;
 
     let settings_h = pad + field_h + pad;
+    let closed_btn_y = y + pad;
     cards.push(rect(margin, y, card_w, settings_h));
-    tonal_button(hwnd, x, y + pad, field_w, field_h, ID_SETTINGS, "Settings", &body_font);
+    tonal_button(hwnd, x, closed_btn_y, field_w, field_h, ID_SETTINGS, "Settings", &body_font);
     y += settings_h + section;
-    let closed_h = y + margin;
+    let closed_h = y - section + margin;
 
     let general_h = pad + label_h + gap + field_h + row + field_h + row + field_h + pad;
-    let general_card = rect(margin, y, card_w, general_h);
-    let general_title = (rect(x, y + pad, field_w, label_h), "General".to_string());
-    let switch_y = y + pad + label_h + gap;
+    let general_card = rect(margin, sheet_y, card_w, general_h);
+    let general_title = (rect(x, sheet_y + pad, field_w, label_h), "General".to_string());
+    let switch_y = sheet_y + pad + label_h + gap;
     let light = widget(
         hwnd,
         "BUTTON",
@@ -498,7 +504,15 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
         owner_button(fps);
         let _ = unsafe { ShowWindow(fps, SW_HIDE) };
     }
-    let open_h = y + general_h + margin;
+    let open_card_y = sheet_y + general_h + section;
+    let open_btn_y = open_card_y + pad;
+    let open_h = open_card_y + settings_h + margin;
+    let main_layout = Layout { cards: cards.clone(), titles: titles.clone(), labels: labels.clone() };
+    let sheet_layout = Layout {
+        cards: vec![cards[0], general_card, rect(margin, open_card_y, card_w, settings_h)],
+        titles: vec![titles[0].clone(), general_title],
+        labels: Vec::new(),
+    };
     SETTINGS_SHEET_OPEN.store(false, Ordering::Relaxed);
     if let Ok(mut geom) = SHEET_GEOM.lock() {
         *geom = Some(SheetGeom {
@@ -506,16 +520,17 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
             width: margin + card_w + margin,
             closed_h,
             open_h,
-            card: general_card,
-            title: general_title,
+            btn_x: x,
+            closed_btn_y,
+            open_btn_y,
+            main_layout: main_layout.clone(),
+            sheet_layout,
         });
     }
     y = closed_h - margin;
 
     if let Ok(mut layout) = LAYOUT.lock() {
-        layout.cards = cards;
-        layout.titles = titles;
-        layout.labels = labels;
+        *layout = main_layout;
     }
     fill_choices(hwnd);
     if let Ok(mut model) = MODEL.lock() {
@@ -533,29 +548,58 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
     installoverlay::open_if_needed(hwnd, scene, hub);
 }
 
+pub(crate) fn apply_sheet_visibility(hwnd: HWND) {
+    let open = SETTINGS_SHEET_OPEN.load(Ordering::Relaxed);
+    let pairing = paircode::active();
+    let set = |id: i32, visible: bool| {
+        if let Some(ctrl) = child(hwnd, id) {
+            unsafe {
+                let _ = ShowWindow(ctrl, if visible { SW_SHOW } else { SW_HIDE });
+            }
+        }
+    };
+    for id in [ID_MODE_SCENE, ID_MODE_STREAM, ID_SETTINGS] {
+        set(id, true);
+    }
+    for id in [ID_ENCODER, ID_MONITOR, ID_QUALITY, ID_AUDIO, ID_ADD_SCREEN, ID_REMOVE_SCREEN] {
+        set(id, !open);
+    }
+    for id in [ID_STATUS, ID_LINK_DEBUG] {
+        set(id, !open && !pairing);
+    }
+    set(paircode::ID_PAIR_CODE, !open && pairing);
+    for id in [ID_LIGHT_MODE, ID_STARTUP, ID_FPS] {
+        set(id, open);
+    }
+}
+
 pub(crate) fn toggle_settings_sheet(hwnd: HWND) {
     let open = !SETTINGS_SHEET_OPEN.load(Ordering::Relaxed);
     SETTINGS_SHEET_OPEN.store(open, Ordering::Relaxed);
+    if open && linkview::enabled() {
+        linkview::toggle(hwnd);
+    }
     let geom = SHEET_GEOM.lock().ok().and_then(|guard| guard.clone());
     let Some(geom) = geom else {
         return;
     };
     if let Ok(mut layout) = LAYOUT.lock() {
-        layout.cards.retain(|card| card.top != geom.card.top);
-        layout.titles.retain(|(_, title)| title != "General");
-        if open {
-            layout.cards.push(geom.card);
-            layout.titles.push(geom.title);
+        *layout = if open { geom.sheet_layout } else { geom.main_layout };
+    }
+    if let Some(btn) = child(hwnd, ID_SETTINGS) {
+        unsafe {
+            let _ = SetWindowPos(
+                btn,
+                None,
+                geom.btn_x,
+                if open { geom.open_btn_y } else { geom.closed_btn_y },
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
-    let flag = if open { SW_SHOW } else { SW_HIDE };
-    for id in [ID_LIGHT_MODE, ID_STARTUP, ID_FPS] {
-        if let Some(switch) = child(hwnd, id) {
-            unsafe {
-                let _ = ShowWindow(switch, flag);
-            }
-        }
-    }
+    apply_sheet_visibility(hwnd);
     resize_to_client(hwnd, geom.dpi, geom.width, if open { geom.open_h } else { geom.closed_h });
     redraw::invalidate_all(hwnd);
 }

@@ -23,6 +23,25 @@ use crate::settings::Settings;
 
 const MAGENTA: u32 = 0x00FF00FF;
 
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmIsCompositionEnabled(enabled: *mut i32) -> i32;
+}
+
+/// Without DWM redirection (for example a headless CI desktop), Windows clips
+/// WM_PAINT to the visible display and any window above ours, so an off-screen
+/// or occluded window never paints.
+fn window_placement() -> (i32, i32, WINDOW_EX_STYLE) {
+    let mut enabled = 0i32;
+    let dwm = std::env::var_os("CI").is_none()
+        && unsafe { DwmIsCompositionEnabled(&mut enabled) == 0 && enabled != 0 };
+    if dwm {
+        (-6000, -6000, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+    } else {
+        (0, 0, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
+    }
+}
+
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => super::control_color(wparam, lparam),
@@ -83,13 +102,14 @@ fn settings_window_repaints_only_what_changed() {
             ..Default::default()
         };
         RegisterClassW(&wc);
+        let (x, y, ex_style) = window_placement();
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+            ex_style,
             PCWSTR(class.as_ptr()),
             PCWSTR(title.as_ptr()),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            -6000,
-            -6000,
+            x,
+            y,
             760,
             420,
             None,
@@ -104,6 +124,14 @@ fn settings_window_repaints_only_what_changed() {
         let _ = UpdateWindow(hwnd);
         hwnd
     };
+    let mut client = windows::Win32::Foundation::RECT::default();
+    let mut fps_rect = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+        let _ = GetWindowRect(child(hwnd, ID_FPS).expect("fps switch"), &mut fps_rect);
+    }
+    assert!(fps_rect.bottom > fps_rect.top, "fps switch has empty rect: {fps_rect:?}");
+    assert!(client.bottom >= 400, "settings sheet client area clipped too short: {client:?}");
     let fps_before = crate::state::SHOW_FPS.load(Ordering::Relaxed);
     let light_before = crate::state::LIGHT_MODE.load(Ordering::Relaxed);
     super::refresh(hwnd, &hub);

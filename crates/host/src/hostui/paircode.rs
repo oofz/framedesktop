@@ -39,6 +39,10 @@ pub(crate) fn install(parent: HWND, area: RECT) {
     let _ = widget(parent, CLASS, "", style, area.left, area.top, area.right - area.left, area.bottom - area.top, ID_PAIR_CODE, &body);
 }
 
+pub(crate) fn active() -> bool {
+    !shown().is_empty()
+}
+
 /// Window timer hook. An empty `code` hands the space back to the status line.
 pub(crate) fn update(parent: HWND, code: &str) {
     {
@@ -48,17 +52,18 @@ pub(crate) fn update(parent: HWND, code: &str) {
         }
         *current = code.to_string();
     }
+    let sheet_open = super::SETTINGS_SHEET_OPEN.load(std::sync::atomic::Ordering::Relaxed);
     let pairing = !code.is_empty();
     unsafe {
         if let Some(view) = child(parent, ID_PAIR_CODE) {
             let name = crate::hostsys::wide(&format!("Pairing code {}", grouped(code)));
             let _ = SetWindowTextW(view, PCWSTR(name.as_ptr()));
-            let _ = ShowWindow(view, if pairing { SW_SHOW } else { SW_HIDE });
+            let _ = ShowWindow(view, if pairing && !sheet_open { SW_SHOW } else { SW_HIDE });
             let _ = super::InvalidateRect(view, std::ptr::null(), 0);
         }
         for id in [ID_STATUS, ID_LINK_DEBUG] {
             if let Some(other) = child(parent, id) {
-                let _ = ShowWindow(other, if pairing { SW_HIDE } else { SW_SHOW });
+                let _ = ShowWindow(other, if pairing || sheet_open { SW_HIDE } else { SW_SHOW });
             }
         }
     }
