@@ -36,7 +36,7 @@ pub(super) fn resting_hands(rest: &mut [HandRest; 2], hands: &[Option<HandAim>; 
         let delta = sub3(hand.origin, rest[slot].origin);
         let dist = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
         let facing = hand.dir[0] * rest[slot].dir[0] + hand.dir[1] * rest[slot].dir[1] + hand.dir[2] * rest[slot].dir[2];
-        if dist > 0.015 || facing < 0.996 || hand.trigger || hand.grip || hand.stick_y.abs() > 0.22 {
+        if dist > 0.015 || facing < 0.996 || hand.trigger || hand.grip || hand.stick_y.abs() > 0.08 {
             rest[slot].last = now;
             rest[slot].origin = hand.origin;
             rest[slot].dir = hand.dir;

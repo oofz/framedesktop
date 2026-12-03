@@ -490,27 +490,33 @@ pub(super) fn plane_along_dir(menu: &SceneMenu, px_w: u32, px_h: u32, origin: [f
     ray_hit_panel(wide, ray).map(|hit| hit.along)
 }
 
-const SCROLL_DEADZONE: f32 = 0.22;
-const SCROLL_NOTCHES_PER_SEC: f32 = 14.0;
-const WHEEL_DELTA: i32 = 120;
+const SCROLL_DEADZONE: f32 = 0.08;
+const WHEEL_DELTA: f32 = 120.0;
+const SCROLL_LINEAR_NOTCHES_PER_SEC: f32 = 2.5;
+const SCROLL_QUAD_NOTCHES_PER_SEC: f32 = 15.5;
 
-/// Converts thumbstick Y deflection into vertical Windows mouse-wheel delta
-/// (`120` per notch). Resets the accumulator inside the deadzone or when
-/// disabled so drift and mode switches never emit delayed phantom scrolls.
+/// Converts thumbstick Y deflection into high-resolution vertical Windows
+/// mouse-wheel units (`120` = one standard detent). Emits smooth per-frame
+/// velocity-proportional deltas instead of waiting for coarse `120`-unit
+/// chunks, and clears the accumulator inside the deadzone, on reversal, or
+/// when disabled so drift and mode switches never emit delayed scrolls.
 fn scroll_wheel_delta(accum: &mut f32, stick_y: f32, dt: f32, allowed: bool) -> i16 {
     if !allowed || !stick_y.is_finite() || !dt.is_finite() || dt <= 0.0 || stick_y.abs() <= SCROLL_DEADZONE {
         *accum = 0.0;
         return 0;
     }
+    if *accum != 0.0 && accum.signum() != stick_y.signum() {
+        *accum = 0.0;
+    }
     let mag = ((stick_y.abs() - SCROLL_DEADZONE) / (1.0 - SCROLL_DEADZONE)).clamp(0.0, 1.0);
-    let curve = mag * (0.45 + 0.55 * mag);
-    *accum += stick_y.signum() * curve * SCROLL_NOTCHES_PER_SEC * dt;
-    let notches = accum.trunc();
-    if notches == 0.0 {
+    let notches_per_sec = SCROLL_LINEAR_NOTCHES_PER_SEC * mag + SCROLL_QUAD_NOTCHES_PER_SEC * mag * mag;
+    *accum += stick_y.signum() * notches_per_sec * WHEEL_DELTA * dt;
+    let units = accum.trunc();
+    if units == 0.0 {
         return 0;
     }
-    *accum -= notches;
-    (notches as i32 * WHEEL_DELTA).clamp(-1200, 1200) as i16
+    *accum -= units;
+    (units as i32).clamp(-1200, 1200) as i16
 }
 
 const PHYSICAL_MOUSE_MOVE_PX: i32 = 4;
@@ -570,12 +576,21 @@ pub(super) fn aim_mouse(
                 pointer.down = true;
                 pointer.slot = Some(slot);
             }
-            if let Some(hand) = hands[slot].as_ref() {
-                scrolled = true;
-                let delta = scroll_wheel_delta(&mut pointer.wheel_accum, hand.stick_y, dt, allow_scroll);
-                if delta != 0 {
-                    let _ = apply_wheel(&Wheel { delta, h_delta: 0 });
-                }
+            let stick_y = hands[slot]
+                .as_ref()
+                .map(|hand| hand.stick_y)
+                .filter(|y| y.abs() > SCROLL_DEADZONE)
+                .or_else(|| {
+                    hands[1 - slot]
+                        .as_ref()
+                        .map(|hand| hand.stick_y)
+                        .filter(|y| y.abs() > SCROLL_DEADZONE)
+                })
+                .unwrap_or(0.0);
+            scrolled = true;
+            let delta = scroll_wheel_delta(&mut pointer.wheel_accum, stick_y, dt, allow_scroll);
+            if delta != 0 {
+                let _ = apply_wheel(&Wheel { delta, h_delta: 0 });
             }
         }
     }
@@ -923,24 +938,42 @@ mod tests {
     fn thumbstick_scroll_respects_deadzone_guards_direction_and_rate() {
         let mut accum = 0.0;
         for _ in 0..120 {
-            assert_eq!(scroll_wheel_delta(&mut accum, 0.18, 1.0 / 90.0, true), 0, "drift inside deadzone never scrolls");
+            assert_eq!(scroll_wheel_delta(&mut accum, 0.06, 1.0 / 90.0, true), 0, "drift inside deadzone never scrolls");
         }
         assert_eq!(accum, 0.0);
 
-        let mut up_total = 0i32;
+        // Light tilt emits smooth sub-notch deltas quickly instead of waiting for a 120-unit chunk.
+        let mut light_total = 0i32;
+        let mut light_events = 0u32;
+        let mut max_light_step = 0i32;
         for _ in 0..90 {
-            up_total += scroll_wheel_delta(&mut accum, 1.0, 1.0 / 90.0, true) as i32;
+            let d = scroll_wheel_delta(&mut accum, -0.25, 1.0 / 90.0, true) as i32;
+            if d != 0 {
+                light_events += 1;
+                max_light_step = max_light_step.max(d.abs());
+                light_total += d;
+            }
         }
-        assert!(up_total >= 12 * 120 && up_total <= 15 * 120, "full stick up for 1s: {up_total}");
+        assert!(light_total < 0, "stick down scrolls negative: {light_total}");
+        assert!(light_events >= 30, "light tilt emits smooth frequent deltas: {light_events}");
+        assert!(max_light_step < 20, "light tilt never jumps in 120-unit chunks: {max_light_step}");
 
-        let mut gentle_total = 0i32;
+        // Full tilt scrolls much faster and smoothly on every frame.
+        let mut up_total = 0i32;
+        let mut up_events = 0u32;
         accum = 0.0;
         for _ in 0..90 {
-            gentle_total += scroll_wheel_delta(&mut accum, -0.45, 1.0 / 90.0, true) as i32;
+            let d = scroll_wheel_delta(&mut accum, 1.0, 1.0 / 90.0, true) as i32;
+            if d != 0 {
+                up_events += 1;
+                up_total += d;
+            }
         }
-        assert!(gentle_total < 0, "stick down scrolls negative: {gentle_total}");
-        assert!(gentle_total.abs() < up_total / 2, "gentle tilt scrolls slower than full tilt: {gentle_total} vs {up_total}");
+        assert_eq!(up_events, 90, "full tilt emits smooth wheel delta every frame");
+        assert!(up_total >= 16 * 120 && up_total <= 20 * 120, "full stick up for 1s: {up_total}");
+        assert!(light_total.abs() < up_total / 8, "light tilt is much slower than full tilt: {light_total} vs {up_total}");
 
+        // Reversal clears opposite-sign remainder and blocking clears leftover scroll.
         let _ = scroll_wheel_delta(&mut accum, 1.0, 0.05, true);
         assert_eq!(scroll_wheel_delta(&mut accum, 1.0, 0.05, false), 0, "blocked when menu/grip active");
         assert_eq!(accum, 0.0, "blocking clears leftover fractional scroll");

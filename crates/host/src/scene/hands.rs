@@ -77,6 +77,7 @@ pub(super) fn hand_aims(vr: &Vr, poses: &[sys::TrackedDevicePose_t]) -> [Option<
             };
             let m = tracking.m;
             let (origin, dir) = aim_from_tip(vr, index, &mut state, &tracking);
+            let (_, stick_y) = stick_axis(vr, index, &state);
             hands[slot] = Some(HandAim {
                 role: role as i32,
                 index,
@@ -86,7 +87,7 @@ pub(super) fn hand_aims(vr: &Vr, poses: &[sys::TrackedDevicePose_t]) -> [Option<
                 grip: button_down(state.ulButtonPressed, sys::EVRButtonId_k_EButton_Grip),
                 trigger: button_down(state.ulButtonPressed, sys::EVRButtonId_k_EButton_SteamVR_Trigger),
                 yaw: aim_yaw(dir),
-                stick_y: state.rAxis[0].y,
+                stick_y,
             });
         }
     }
@@ -161,15 +162,54 @@ pub(super) fn poll_right_controller(vr: &Vr) -> Sample {
             if !ok {
                 return Sample::default();
             }
+            let (stick_x, stick_y) = stick_axis(vr, index, &state);
             return Sample {
                 menu_down: button_down(state.ulButtonPressed, sys::EVRButtonId_k_EButton_ApplicationMenu),
                 accept_down: button_down(state.ulButtonPressed, sys::EVRButtonId_k_EButton_A),
-                stick_x: state.rAxis[0].x,
-                stick_y: state.rAxis[0].y,
+                stick_x,
+                stick_y,
             };
         }
     }
     Sample::default()
+}
+
+/// Picks the controller's active joystick or trackpad axis (`rAxis[0..5]`),
+/// skipping triggers. Handles both single-stick controllers (`rAxis[0]`) and
+/// dual trackpad+joystick controllers such as Valve Index (`rAxis[2]`).
+fn stick_axis(vr: &Vr, index: u32, state: &sys::VRControllerState_t) -> (f32, f32) {
+    let mut best = (0.0f32, 0.0f32);
+    let mut best_sq = -1.0f32;
+    let mut found_typed = false;
+    unsafe {
+        if let Some(get_i32) = (*vr.system).GetInt32TrackedDeviceProperty {
+            for axis_idx in 0..state.rAxis.len() {
+                let mut err = sys::ETrackedPropertyError_TrackedProp_Success;
+                let prop = sys::ETrackedDeviceProperty_Prop_Axis0Type_Int32
+                    + axis_idx as sys::ETrackedDeviceProperty;
+                let kind = get_i32(index, prop, &mut err);
+                if err != sys::ETrackedPropertyError_TrackedProp_Success {
+                    continue;
+                }
+                if kind == sys::EVRControllerAxisType_k_eControllerAxis_Joystick
+                    || kind == sys::EVRControllerAxisType_k_eControllerAxis_TrackPad
+                {
+                    found_typed = true;
+                    let a = state.rAxis[axis_idx];
+                    let sq = a.x * a.x + a.y * a.y;
+                    if sq > best_sq {
+                        best_sq = sq;
+                        best = (a.x, a.y);
+                    }
+                }
+            }
+        }
+    }
+    if found_typed {
+        best
+    } else {
+        (state.rAxis[0].x, state.rAxis[0].y)
+    }
 }
 
 /// Left application button. OpenVR has no Y id; on a touch controller this
