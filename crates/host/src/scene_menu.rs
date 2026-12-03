@@ -292,6 +292,22 @@ pub struct MenuUpdate {
     pub show_fps_on: Option<bool>,
 }
 
+impl MenuUpdate {
+    pub fn merge(&mut self, other: Self) {
+        self.values_changed |= other.values_changed;
+        self.scale_changed |= other.scale_changed;
+        if other.light_mode_on.is_some() {
+            self.light_mode_on = other.light_mode_on;
+        }
+        if other.startup_on.is_some() {
+            self.startup_on = other.startup_on;
+        }
+        if other.show_fps_on.is_some() {
+            self.show_fps_on = other.show_fps_on;
+        }
+    }
+}
+
 pub struct SceneMenu {
     pub open: bool,
     pub width_deg: f32,
@@ -1723,5 +1739,29 @@ mod tests {
         let width = MENU_TEX_W as usize;
         let offset = (y * width + x) * 4;
         pixels[offset..offset + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn laser_click_toggles_switches_and_merge_preserves_them() {
+        let mut menu = SceneMenu { open: true, ..SceneMenu::default() };
+        let x = MENU_TEX_W as f32 * 0.5;
+        let mut merged = MenuUpdate::default();
+        merged.merge(menu.laser_click(x, row_center_laser_y(Row::LightMode)));
+        merged.merge(menu.laser_click(x, row_center_laser_y(Row::StartWithWindows)));
+        merged.merge(menu.laser_click(x, row_center_laser_y(Row::ShowFrameRate)));
+        assert_eq!(merged.light_mode_on, Some(true));
+        assert_eq!(merged.startup_on, Some(true));
+        assert_eq!(merged.show_fps_on, Some(false));
+        assert!(menu.light_mode);
+        assert!(menu.start_with_windows);
+        assert!(!menu.show_fps);
+        menu.sync_external_switches(
+            merged.light_mode_on.unwrap(),
+            merged.startup_on.unwrap(),
+            merged.show_fps_on.unwrap(),
+        );
+        assert!(menu.light_mode);
+        assert!(menu.start_with_windows);
+        assert!(!menu.show_fps);
     }
 }

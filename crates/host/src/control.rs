@@ -494,9 +494,7 @@ fn handle_sealed(mut stream: TcpStream, hub: Arc<ControlHub>) {
             }
             Some("stats") => {
                 let game = u8::from(crate::gamescope::game_in_front());
-                let startup = u8::from(
-                    hub.settings.lock().ok().and_then(|settings| settings.get("start_with_windows").map(|value| value == "1")).unwrap_or(false),
-                );
+                let startup = u8::from(crate::hostui::STARTUP_ON.load(Ordering::Relaxed));
                 let show_fps = u8::from(crate::state::SHOW_FPS.load(Ordering::Relaxed));
                 let light_mode = u8::from(crate::state::LIGHT_MODE.load(Ordering::Relaxed));
                 let _ = write_control(

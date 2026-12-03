@@ -157,6 +157,7 @@ fn run() -> Result<()> {
     apply_preset_caps(app_settings.get("quality_preset").unwrap_or("0"));
     state::SHOW_FPS.store(app_settings.get("show_fps") != Some("0"), Ordering::Relaxed);
     state::LIGHT_MODE.store(app_settings.get("light_mode") == Some("1"), Ordering::Relaxed);
+    hostui::STARTUP_ON.store(app_settings.get("start_with_windows") == Some("1"), Ordering::Relaxed);
     if let Some(id) = app_settings.get("encoder").and_then(control::codec_from_key) {
         state::CODEC.store(id, Ordering::Relaxed);
     }
@@ -1064,7 +1065,7 @@ fn window_loop(app: &App, scene_mode: bool) -> i32 {
         SetTimer(Some(hwnd), 1, 200, None);
         if scene_mode {
             devlog::action("scene running on the window thread");
-            if let Err(err) = scene::run(app.stop.clone(), app.lines.clone()) {
+            if let Err(err) = scene::run(app.stop.clone(), app.lines.clone(), app.hub.clone()) {
                 devlog::error(format!("scene error: {err:#}"));
                 push(&app.lines, format!("scene error: {err:#}"));
             }

@@ -374,13 +374,9 @@ pub(super) fn drive_pointers(
         menu.laser_hover(x, y);
         let down = hands[slot].as_ref().is_some_and(|hand| hand.trigger);
         if down && !trigger_was[slot] {
-            let step = menu.laser_click(x, y);
-            update.values_changed |= step.values_changed;
-            update.scale_changed |= step.scale_changed;
+            update.merge(menu.laser_click(x, y));
         } else if down {
-            let step = menu.laser_slide(x);
-            update.values_changed |= step.values_changed;
-            update.scale_changed |= step.scale_changed;
+            update.merge(menu.laser_slide(x));
         }
     }
     if !hands.iter().flatten().any(|hand| hand.trigger) {

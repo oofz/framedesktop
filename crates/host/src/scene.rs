@@ -48,7 +48,7 @@ const EYE_MAX_AXIS: u32 = 4096;
 /// Blocks until `stop`. If SteamVR is not up yet, waits and tries again.
 /// A SteamVR quit sets `stop`, so this does not start SteamVR back up.
 /// An automatic return after a game does not start SteamVR either.
-pub fn run(stop: Arc<AtomicBool>, lines: Arc<Mutex<Vec<String>>>) -> Result<()> {
+pub fn run(stop: Arc<AtomicBool>, lines: Arc<Mutex<Vec<String>>>, hub: Arc<crate::control::ControlHub>) -> Result<()> {
     while !stop.load(Ordering::Relaxed) {
         if crate::state::scene_return_launch() && !crate::hostsys::steamvr_session_live() {
             crate::devlog::action("steamvr not running, scene return cancelled");
@@ -60,7 +60,7 @@ pub fn run(stop: Arc<AtomicBool>, lines: Arc<Mutex<Vec<String>>>) -> Result<()> 
                     guard.push("SteamVR connected".into());
                     guard.push("desktop is on the wall ahead".into());
                 }
-                if let Err(err) = pump(&vr, &stop) {
+                if let Err(err) = pump(&vr, &stop, &hub) {
                     crate::devlog::error(format!("scene: {err:#}"));
                 }
                 if stop.load(Ordering::Relaxed) {
@@ -107,11 +107,13 @@ impl Drop for SceneRun {
     }
 }
 
-fn pump(vr: &Vr, stop: &AtomicBool) -> Result<()> {
+fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<()> {
     crate::state::SCENE_ACTIVE.store(true, Ordering::Relaxed);
     let _scene_run = SceneRun;
-    let mut settings = crate::settings::Settings::load();
-    let mut menu = load_scene(&mut settings);
+    let mut menu = {
+        let mut settings = hub.settings.lock().unwrap_or_else(|poison| poison.into_inner());
+        load_scene(&mut settings)
+    };
     let mut capture = Capture::open()?;
     let mut cursor_painter = crate::cursorpaint::CursorPainter::new(&capture.device);
     let (rec_w, rec_h) = recommended_size(vr)?;
@@ -125,7 +127,7 @@ fn pump(vr: &Vr, stop: &AtomicBool) -> Result<()> {
     crate::devlog::action(format!("scene quad {meters_w:.3}x{meters_h:.3}"));
     let mut gpu = Gpu::new(&capture.device)?;
     let mut applied_scale = f32::NAN;
-    ensure_eyes(&mut gpu, &capture.device, &mut menu, &mut applied_scale, rec_w, rec_h, &mut settings)?;
+    ensure_eyes(&mut gpu, &capture.device, &mut menu, &mut applied_scale, rec_w, rec_h, hub)?;
     crate::devlog::action(format!(
         "scene quality scale={} eyes={}x{} curve={} width_deg={}",
         format_compact(applied_scale),
@@ -167,10 +169,10 @@ fn pump(vr: &Vr, stop: &AtomicBool) -> Result<()> {
     let mut board = crate::scene_keyboard::Board::default();
     let mut kb_uploaded: (u64, bool) = (u64::MAX, false);
     let mut kb_logged = false;
-    if let Some(saved) = settings.get("scene_screens") {
+    if let Some(saved) = hub.settings.lock().ok().and_then(|s| s.get("scene_screens").map(str::to_string)) {
         if let Ok(mut guard) = crate::state::SCENE_SCREENS.lock() {
             if guard.is_empty() {
-                *guard = saved.to_string();
+                *guard = saved;
             }
         }
     }
@@ -271,17 +273,20 @@ fn pump(vr: &Vr, stop: &AtomicBool) -> Result<()> {
             .as_ref()
             .map(|tex| (tex.width, tex.height))
             .unwrap_or((capture.width, capture.height));
-        reconcile_screens(
-            &mut extras,
-            &mut settings,
-            &menu,
-            px_w,
-            px_h,
-            &capture.device,
-            &capture.context,
-            capture.monitor_index,
-            &mut screens_seen,
-        );
+        {
+            let mut settings = hub.settings.lock().unwrap_or_else(|poison| poison.into_inner());
+            reconcile_screens(
+                &mut extras,
+                &mut settings,
+                &menu,
+                px_w,
+                px_h,
+                &capture.device,
+                &capture.context,
+                capture.monitor_index,
+                &mut screens_seen,
+            );
+        }
         for index in 0..extras.len() {
             let frame = {
                 let Some(cap) = extras[index].capture.as_mut() else { continue };
@@ -338,6 +343,7 @@ fn pump(vr: &Vr, stop: &AtomicBool) -> Result<()> {
             menu.open = false;
         }
         if tool_hold.is_none() && follow_grips(vr, &poses, &mut menu, px_w, px_h, &mut extras, &mut grips, dt) {
+            let mut settings = hub.settings.lock().unwrap_or_else(|poison| poison.into_inner());
             save_scene(&mut settings, &menu);
             store_screens(&mut settings, &extras);
         }
@@ -364,7 +370,7 @@ fn pump(vr: &Vr, stop: &AtomicBool) -> Result<()> {
             match item {
                 crate::scene_menu::BarItem::Recenter => {
                     if menu.reset_location() {
-                        save_scene(&mut settings, &menu);
+                        save_scene_hub(hub, &menu);
                     }
                     board.relocate();
                 }
@@ -384,26 +390,26 @@ fn pump(vr: &Vr, stop: &AtomicBool) -> Result<()> {
                 }
                 crate::scene_menu::BarItem::Quality => {
                     if menu.cycle_scale() {
-                        save_scene(&mut settings, &menu);
+                        save_scene_hub(hub, &menu);
                     }
                 }
                 crate::scene_menu::BarItem::Stats => {
                     menu.show_fps = !menu.show_fps;
-                    apply_show_fps(&mut settings, menu.show_fps);
+                    apply_show_fps(hub, menu.show_fps);
                 }
             }
         }
         if let Some(on) = update.light_mode_on {
             menu.light_mode = on;
-            apply_light_mode(&mut settings, on);
+            apply_light_mode(hub, on);
         }
         if let Some(on) = update.startup_on {
             menu.start_with_windows = on;
-            apply_startup(&mut settings, on);
+            apply_startup(hub, on);
         }
         if let Some(on) = update.show_fps_on {
             menu.show_fps = on;
-            apply_show_fps(&mut settings, on);
+            apply_show_fps(hub, on);
         }
         let (kb_w, kb_h) = panel_metres(px_w, px_h, &menu);
         board.sync(crate::scene_keyboard::Pose::from_menu(&menu, kb_w, kb_h));
@@ -420,12 +426,13 @@ fn pump(vr: &Vr, stop: &AtomicBool) -> Result<()> {
         }
         let keyboard_draw = board.draw();
         if view.screens_dirty {
+            let mut settings = hub.settings.lock().unwrap_or_else(|poison| poison.into_inner());
             store_screens(&mut settings, &extras);
         }
         let scale_before = menu.scale.to_bits();
-        ensure_eyes(&mut gpu, &capture.device, &mut menu, &mut applied_scale, rec_w, rec_h, &mut settings)?;
+        ensure_eyes(&mut gpu, &capture.device, &mut menu, &mut applied_scale, rec_w, rec_h, hub)?;
         if update.values_changed || view.changed || menu.scale.to_bits() != scale_before {
-            save_scene(&mut settings, &menu);
+            save_scene_hub(hub, &menu);
         }
         let key = MeshKey::from_menu(px_w, px_h, &menu);
         if mesh_key != Some(key) {
@@ -551,20 +558,32 @@ fn load_scene(settings: &mut crate::settings::Settings) -> SceneMenu {
     menu
 }
 
-fn apply_light_mode(settings: &mut crate::settings::Settings, on: bool) {
-    settings.set("light_mode", if on { "1" } else { "0" });
+fn apply_light_mode(hub: &crate::control::ControlHub, on: bool) {
     crate::state::LIGHT_MODE.store(on, Ordering::Relaxed);
+    if let Ok(mut settings) = hub.settings.lock() {
+        settings.set("light_mode", if on { "1" } else { "0" });
+    }
 }
 
-fn apply_startup(settings: &mut crate::settings::Settings, on: bool) {
-    settings.set("start_with_windows", if on { "1" } else { "0" });
+fn apply_startup(hub: &crate::control::ControlHub, on: bool) {
     crate::hostui::STARTUP_ON.store(on, Ordering::Relaxed);
+    if let Ok(mut settings) = hub.settings.lock() {
+        settings.set("start_with_windows", if on { "1" } else { "0" });
+    }
     std::thread::spawn(move || crate::hostsys::set_start_with_windows(on));
 }
 
-fn apply_show_fps(settings: &mut crate::settings::Settings, on: bool) {
-    settings.set("show_fps", if on { "1" } else { "0" });
+fn apply_show_fps(hub: &crate::control::ControlHub, on: bool) {
     crate::state::SHOW_FPS.store(on, Ordering::Relaxed);
+    if let Ok(mut settings) = hub.settings.lock() {
+        settings.set("show_fps", if on { "1" } else { "0" });
+    }
+}
+
+fn save_scene_hub(hub: &crate::control::ControlHub, menu: &SceneMenu) {
+    if let Ok(mut settings) = hub.settings.lock() {
+        save_scene(&mut settings, menu);
+    }
 }
 
 fn save_scene(settings: &mut crate::settings::Settings, menu: &SceneMenu) {
@@ -588,7 +607,7 @@ fn ensure_eyes(
     applied: &mut f32,
     rec_w: u32,
     rec_h: u32,
-    settings: &mut crate::settings::Settings,
+    hub: &crate::control::ControlHub,
 ) -> Result<()> {
     if gpu.eyes.is_some() && (*applied - menu.scale).abs() < 1e-3 {
         return Ok(());
@@ -609,7 +628,7 @@ fn ensure_eyes(
             let (width, height) = eye_pixel_size(rec_w, rec_h, 1.0);
             gpu.set_eyes(device, width, height)?;
             *applied = 1.0;
-            save_scene(settings, menu);
+            save_scene_hub(hub, menu);
             Ok(())
         }
         Err(err) => Err(err),

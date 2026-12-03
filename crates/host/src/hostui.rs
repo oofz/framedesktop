@@ -633,19 +633,17 @@ pub fn refresh(hwnd: HWND, hub: &ControlHub) {
     }
 
     // Copy settings out before touching a combo. CB_SETCURSEL reenters WM_COMMAND.
-    let settings_read = hub.settings.lock().ok().map(|settings| {
-        (
-            preset_index(settings.get("quality_preset").unwrap_or("0")),
-            settings.get("start_with_windows") == Some("1"),
-        )
-    });
+    let preset_i = hub
+        .settings
+        .lock()
+        .ok()
+        .map(|settings| preset_index(settings.get("quality_preset").unwrap_or("0")));
     let mut shown_quality = model.shown_quality;
-    if let Some((preset_i, startup)) = settings_read {
+    if let Some(preset_i) = preset_i {
         if shown_quality != Some(preset_i) {
             write_slider(hwnd, ID_QUALITY, preset_i);
             shown_quality = Some(preset_i);
         }
-        STARTUP_ON.store(startup, Ordering::Relaxed);
     }
     let quality_index = shown_quality.unwrap_or(0);
     let fps = quality_picture(quality_index).1;
