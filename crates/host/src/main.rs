@@ -52,7 +52,7 @@ mod steamaudio;
 mod synth;
 mod vr;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,6 +71,7 @@ use framepipe::{reopen_encoder, CaptureTally, Delivery, Dump};
 use input::MonitorRect;
 use net::{serve, DEFAULT_BIND};
 
+#[derive(Clone)]
 struct App {
     stop: Arc<AtomicBool>,
     lines: Arc<Mutex<Vec<String>>>,
@@ -327,12 +328,39 @@ fn run() -> Result<()> {
         )
     };
 
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(|exe| exe.parent()) {
+        if let Err(err) = brand::install_tile(dir) {
+            devlog::error(format!("steamvr tile: {err:#}"));
+        }
+    }
     let app = App { stop: stop.clone(), lines: lines.clone(), want_key: want_key.clone(), hub: hub.clone() };
     if stream_mode && resume_scene {
         state::arm_scene_resume();
         scene::spawn_scene_return_watcher(stop.clone());
     }
-    let code = window_loop(&app, scene_mode);
+    let code = if scene_mode {
+        // SteamVR scene init must stay on the main thread (worker threads crash inside vrclient),
+        // while the Win32 settings window runs on its own thread so modal Win32 loops (minimize,
+        // close, title-bar drag, tray menu) never stall the VR render and pointer loop.
+        let ui_app = app.clone();
+        let ui_thread = std::thread::Builder::new()
+            .name("host-ui".into())
+            .spawn(move || window_loop(&ui_app, true))
+            .expect("spawn host-ui thread");
+        devlog::action("scene running on the main thread, window on host-ui thread");
+        if let Err(err) = scene::run(app.stop.clone(), app.lines.clone(), app.hub.clone()) {
+            devlog::error(format!("scene error: {err:#}"));
+            push(&app.lines, format!("scene error: {err:#}"));
+        }
+        devlog::action("scene returned");
+        if should_close_window(&stop, state::APP_EXIT.load(Ordering::SeqCst)) {
+            stop.store(true, Ordering::Relaxed);
+            signal_window_shutdown();
+        }
+        ui_thread.join().unwrap_or(0)
+    } else {
+        window_loop(&app, false)
+    };
     devlog::action(format!("window loop ended code={code}, stopping"));
     stop.store(true, Ordering::Relaxed);
     audio::shutdown();
@@ -1049,11 +1077,7 @@ fn window_loop(app: &App, scene_mode: bool) -> i32 {
         };
         devlog::action("window up");
         state::WINDOW_OPEN.store(!tray_start, Ordering::Relaxed);
-        if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(|exe| exe.parent()) {
-            if let Err(err) = brand::install_tile(dir) {
-                devlog::error(format!("steamvr tile: {err:#}"));
-            }
-        }
+        UI_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
         hostui::install(hwnd, scene_mode, &app.hub);
         tray_add(hwnd);
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey(
@@ -1063,15 +1087,7 @@ fn window_loop(app: &App, scene_mode: bool) -> i32 {
             0x4D,
         );
         SetTimer(Some(hwnd), 1, 200, None);
-        if scene_mode {
-            devlog::action("scene running on the window thread");
-            if let Err(err) = scene::run(app.stop.clone(), app.lines.clone(), app.hub.clone()) {
-                devlog::error(format!("scene error: {err:#}"));
-                push(&app.lines, format!("scene error: {err:#}"));
-            }
-            devlog::action("scene returned");
-        }
-        if next_process(state::APP_EXIT.load(Ordering::SeqCst)) != NextProcess::Stay {
+        if should_close_window(&app.stop, state::APP_EXIT.load(Ordering::SeqCst)) {
             devlog::action("window closing");
             if IsWindow(Some(hwnd)).as_bool() {
                 let _ = DestroyWindow(hwnd);
@@ -1096,6 +1112,23 @@ struct AppState {
 }
 
 const TRAY_MSG: u32 = WM_APP + 7;
+const SHUTDOWN_MSG: u32 = WM_APP + 8;
+static UI_HWND: AtomicIsize = AtomicIsize::new(0);
+
+fn should_close_window(stop: &AtomicBool, exit_code: u8) -> bool {
+    stop.load(Ordering::Relaxed) || next_process(exit_code) != NextProcess::Stay
+}
+
+fn signal_window_shutdown() {
+    let raw = UI_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        let hwnd = HWND(raw as *mut core::ffi::c_void);
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(hwnd), SHUTDOWN_MSG, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 const HOTKEY_MONITOR: i32 = 1;
 const ID_TRAY_SHOW: usize = 101;
 const ID_TRAY_MONITOR: usize = 102;
@@ -1246,17 +1279,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_TIMER => {
             let code = state::APP_EXIT.load(Ordering::SeqCst);
-            if code == state::EXIT_STEAMVR_CLOSED || code == state::EXIT_TO_SCENE {
+            let stopped = user_state(hwnd).is_some_and(|state| state.stop.load(Ordering::Relaxed));
+            if stopped || next_process(code) != NextProcess::Stay {
                 if let Some(state) = user_state(hwnd) {
+                    state.quitting.store(true, Ordering::Relaxed);
                     state.stop.store(true, Ordering::Relaxed);
                 }
-                PostQuitMessage(0);
+                let _ = DestroyWindow(hwnd);
                 return LRESULT(0);
             }
             if let Some(state) = user_state(hwnd) {
                 hostui::refresh(hwnd, &state.hub);
             }
             tray_update(hwnd);
+            LRESULT(0)
+        }
+        SHUTDOWN_MSG => {
+            if let Some(state) = user_state(hwnd) {
+                state.quitting.store(true, Ordering::Relaxed);
+                state.stop.store(true, Ordering::Relaxed);
+            }
+            let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => hostui::control_color(wparam, lparam),
@@ -1361,9 +1404,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_DESTROY => {
+            UI_HWND.store(0, Ordering::SeqCst);
             tray_remove(hwnd);
             let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
             if !raw.is_null() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(raw));
             }
             PostQuitMessage(0);
@@ -1389,8 +1434,11 @@ fn request_mode_switch(hwnd: HWND, want_scene: bool) {
     );
     devlog::action(if want_scene { "switch to SteamVR" } else { "switch to standalone" });
     if let Some(state) = user_state(hwnd) {
+        state.quitting.store(true, Ordering::Relaxed);
         state.stop.store(true, Ordering::Relaxed);
-        unsafe { PostQuitMessage(0) };
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }
 
@@ -1516,5 +1564,18 @@ mod tests {
         assert_eq!(secret_source(true), SecretSource::Trusted);
         // No built-in key: an unpaired host always falls through to pairing.
         assert_eq!(secret_source(false), SecretSource::Pairing);
+    }
+
+    #[test]
+    fn ui_window_closes_on_stop_or_exit_code() {
+        let running = std::sync::atomic::AtomicBool::new(false);
+        let stopped = std::sync::atomic::AtomicBool::new(true);
+        assert!(!super::should_close_window(&running, crate::state::EXIT_NONE));
+        assert!(super::should_close_window(&stopped, crate::state::EXIT_NONE));
+        assert!(super::should_close_window(&running, crate::state::EXIT_QUIT));
+        assert!(super::should_close_window(&running, crate::state::EXIT_TO_STREAM));
+        assert!(super::should_close_window(&running, crate::state::EXIT_TO_SCENE));
+        assert!(super::should_close_window(&running, crate::state::EXIT_STEAMVR_CLOSED));
+        assert!(super::should_close_window(&running, crate::state::EXIT_YIELD_TO_GAME));
     }
 }
