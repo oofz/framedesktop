@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use framedesktop_protocol::{Button, MouseMove, BUTTON_LEFT};
+use framedesktop_protocol::{Button, MouseMove, Wheel, BUTTON_LEFT};
 use openvr_sys as sys;
 use windows::core::{Interface, PCSTR};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 
 use crate::capture::{Capture, CursorFrame};
-use crate::input::{apply_button, apply_mouse, desktop_point, MonitorRect};
+use crate::input::{apply_button, apply_mouse, apply_wheel, desktop_point, MonitorRect};
 use crate::scene_menu::{format_compact, MenuUpdate, Sample, SceneMenu, ToolMotion, WIDTH_MAX, WIDTH_MIN};
 use crate::scene_menu::{tool_gain, DISTANCE_TOOL_GAIN, HEIGHT_TOOL_GAIN, PAN_TOOL_GAIN_DEG};
 use crate::scene_panel::{
@@ -146,6 +146,8 @@ pub(super) struct DeskPointer {
     pub(super) yield_until: Option<Instant>,
     /// Per-hand aim after tremor is taken out. Reset when the ray leaves the desktop.
     aim: [AimSoft; 2],
+    /// Fractional vertical wheel notches accumulated from thumbstick Y.
+    wheel_accum: f32,
 }
 
 pub(super) struct ToolHold {
@@ -184,6 +186,7 @@ pub(super) fn drive_pointers(
     px_h: u32,
     capture: &Capture,
     open_t: f32,
+    dt: f32,
     tool_hold: &mut Option<ToolHold>,
     trigger_was: &mut [bool; 2],
     pointer: &mut DeskPointer,
@@ -411,10 +414,12 @@ pub(super) fn drive_pointers(
             }
         }
     }
+    let allow_scroll = !menu.open && open_t <= 0.001 && !hands.iter().flatten().any(|hand| hand.grip);
     if tool_hold.is_some() {
         release_pointer(pointer);
+        pointer.wheel_accum = 0.0;
     } else {
-        aim_mouse(mouse_capture, mouse_w, mouse_h, hands, &desk_at, trigger_was, pointer);
+        aim_mouse(mouse_capture, mouse_w, mouse_h, hands, &desk_at, trigger_was, pointer, dt, allow_scroll);
     }
     let mut laser_to = [None; 2];
     for slot in 0..2 {
@@ -481,6 +486,29 @@ pub(super) fn plane_along_dir(menu: &SceneMenu, px_w: u32, px_h: u32, origin: [f
     ray_hit_panel(wide, ray).map(|hit| hit.along)
 }
 
+const SCROLL_DEADZONE: f32 = 0.22;
+const SCROLL_NOTCHES_PER_SEC: f32 = 14.0;
+const WHEEL_DELTA: i32 = 120;
+
+/// Converts thumbstick Y deflection into vertical Windows mouse-wheel delta
+/// (`120` per notch). Resets the accumulator inside the deadzone or when
+/// disabled so drift and mode switches never emit delayed phantom scrolls.
+fn scroll_wheel_delta(accum: &mut f32, stick_y: f32, dt: f32, allowed: bool) -> i16 {
+    if !allowed || !stick_y.is_finite() || !dt.is_finite() || dt <= 0.0 || stick_y.abs() <= SCROLL_DEADZONE {
+        *accum = 0.0;
+        return 0;
+    }
+    let mag = ((stick_y.abs() - SCROLL_DEADZONE) / (1.0 - SCROLL_DEADZONE)).clamp(0.0, 1.0);
+    let curve = mag * (0.45 + 0.55 * mag);
+    *accum += stick_y.signum() * curve * SCROLL_NOTCHES_PER_SEC * dt;
+    let notches = accum.trunc();
+    if notches == 0.0 {
+        return 0;
+    }
+    *accum -= notches;
+    (notches as i32 * WHEEL_DELTA).clamp(-1200, 1200) as i16
+}
+
 pub(super) fn aim_mouse(
     capture: &Capture,
     px_w: u32,
@@ -489,6 +517,8 @@ pub(super) fn aim_mouse(
     hits: &[Option<(i32, i32)>; 2],
     trigger_was: &[bool; 2],
     pointer: &mut DeskPointer,
+    dt: f32,
+    allow_scroll: bool,
 ) {
     let open = crate::state::WINDOW_OPEN.load(Ordering::Relaxed);
     if open {
@@ -503,6 +533,7 @@ pub(super) fn aim_mouse(
     }
     if laser_yields(pointer) {
         release_pointer(pointer);
+        pointer.wheel_accum = 0.0;
         return;
     }
     let slot = if pointer.slot.is_some_and(|slot| hits[slot].is_some()) {
@@ -514,6 +545,7 @@ pub(super) fn aim_mouse(
     } else {
         None
     };
+    let mut scrolled = false;
     if let Some(slot) = slot {
         if let Some((x, y)) = hits[slot] {
             if pointer.last != Some((x, y)) {
@@ -536,7 +568,17 @@ pub(super) fn aim_mouse(
                 pointer.down = true;
                 pointer.slot = Some(slot);
             }
+            if let Some(hand) = hands[slot].as_ref() {
+                scrolled = true;
+                let delta = scroll_wheel_delta(&mut pointer.wheel_accum, hand.stick_y, dt, allow_scroll);
+                if delta != 0 {
+                    let _ = apply_wheel(&Wheel { delta, h_delta: 0 });
+                }
+            }
         }
+    }
+    if !scrolled {
+        pointer.wheel_accum = 0.0;
     }
     if let Some(slot) = pointer.slot {
         let down = hands[slot].as_ref().is_some_and(|hand| hand.trigger);
@@ -829,5 +871,32 @@ mod tests {
             at = soften_dir_dt(&mut held, drag, 1.0 / 90.0, true);
         }
         assert!(at[0] > 0.12, "a held drag did not follow: {at:?}");
+    }
+
+    #[test]
+    fn thumbstick_scroll_respects_deadzone_guards_direction_and_rate() {
+        let mut accum = 0.0;
+        for _ in 0..120 {
+            assert_eq!(scroll_wheel_delta(&mut accum, 0.18, 1.0 / 90.0, true), 0, "drift inside deadzone never scrolls");
+        }
+        assert_eq!(accum, 0.0);
+
+        let mut up_total = 0i32;
+        for _ in 0..90 {
+            up_total += scroll_wheel_delta(&mut accum, 1.0, 1.0 / 90.0, true) as i32;
+        }
+        assert!(up_total >= 12 * 120 && up_total <= 15 * 120, "full stick up for 1s: {up_total}");
+
+        let mut gentle_total = 0i32;
+        accum = 0.0;
+        for _ in 0..90 {
+            gentle_total += scroll_wheel_delta(&mut accum, -0.45, 1.0 / 90.0, true) as i32;
+        }
+        assert!(gentle_total < 0, "stick down scrolls negative: {gentle_total}");
+        assert!(gentle_total.abs() < up_total / 2, "gentle tilt scrolls slower than full tilt: {gentle_total} vs {up_total}");
+
+        let _ = scroll_wheel_delta(&mut accum, 1.0, 0.05, true);
+        assert_eq!(scroll_wheel_delta(&mut accum, 1.0, 0.05, false), 0, "blocked when menu/grip active");
+        assert_eq!(accum, 0.0, "blocking clears leftover fractional scroll");
     }
 }

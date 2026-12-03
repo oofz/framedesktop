@@ -355,6 +355,7 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
             px_h,
             &capture,
             open_t,
+            dt,
             &mut tool_hold,
             &mut trigger_was,
             &mut pointer,
