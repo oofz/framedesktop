@@ -72,7 +72,8 @@ jobs:
           cargo xtask check-dist
           New-Item -ItemType Directory -Force artifact | Out-Null
           Copy-Item dist\windows\FrameDesktop.exe artifact\FrameDesktop.exe
-          Copy-Item dist\SHA256SUMS artifact\SHA256SUMS
+          $hash = (Get-FileHash artifact\FrameDesktop.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "artifact\SHA256SUMS"), "$hash  FrameDesktop.exe`n")
       - uses: actions/upload-artifact@v4
         with:
           name: FrameDesktop-windows
@@ -94,10 +95,11 @@ jobs:
       - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/FrameDesktop.exe release-assets/SHA256SUMS --clobber
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/FrameDesktop.exe release-assets/SHA256SUMS --repo "$REPO" --clobber
           else
-            gh release create "$TAG" release-assets/FrameDesktop.exe release-assets/SHA256SUMS --title "Frame Desktop $TAG" --generate-notes
+            gh release create "$TAG" release-assets/FrameDesktop.exe release-assets/SHA256SUMS --repo "$REPO" --title "Frame Desktop $TAG" --generate-notes
           fi
