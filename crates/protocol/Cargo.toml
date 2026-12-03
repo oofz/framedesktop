@@ -1,0 +1,17 @@
+[package]
+name = "framedesktop-protocol"
+version = "0.1.0"
+edition = "2021"
+description = "Frame Desktop stream packets"
+publish = false
+
+[dependencies]
+chacha20poly1305 = "0.10"
+# X25519 for the forward-secret session handshake and the group operations for
+# our own RFC 9382 SPAKE2. Same 4.1.3 already in the tree; feature set matches
+# the edge `spake2` used, so the lock only loses `spake2`.
+curve25519-dalek = { version = "4.1", default-features = false, features = ["rand_core"] }
+hkdf = "0.12"
+hmac = "0.12"
+reed-solomon-simd = "3"
+sha2 = "0.10"

@@ -1,0 +1,28 @@
+[package]
+name = "framedesktop-client"
+version = "0.1.0"
+edition = "2021"
+description = "Frame Desktop OpenXR client"
+publish = false
+
+[[bin]]
+name = "framedesktop-client"
+path = "src/main.rs"
+
+[features]
+default = ["dev"]
+# `--dev`, the dev log, `--pattern`, `--key`, `--host`, `--pair`,
+# `--decode-file`, FRAME_DESKTOP_* knobs, and the extension list file.
+# Distribution builds turn it off with `--no-default-features`;
+# `cargo xtask dist` is the only supported way.
+dev = []
+
+[dependencies]
+anyhow = "1.0.104"
+framedesktop-protocol = { path = "../protocol" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = { version = "0.38", default-features = false, features = ["loaded"] }
+libc = "0.2"
+naga = { version = "24", default-features = false, features = ["wgsl-in", "spv-out"] }
+openxr = "0.22"

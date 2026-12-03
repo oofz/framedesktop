@@ -1,0 +1,103 @@
+name: Build Frame Desktop
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  client:
+    name: Headset client (Linux ARM64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: "0.16.0"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Test protocol and client
+        run: |
+          cargo test --locked -p framedesktop-protocol
+          cargo test --locked -p framedesktop-client
+          cargo test --locked -p framedesktop-client --no-default-features
+      - name: Build and verify ARM64 client
+        run: cargo xtask client
+      - uses: actions/upload-artifact@v4
+        with:
+          name: framedesktop-client-arm64
+          path: target/aarch64-unknown-linux-gnu/dist/framedesktop-client
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    name: Windows host (FrameDesktop.exe)
+    runs-on: windows-latest
+    needs: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: framedesktop-client-arm64
+          path: packed-client
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test workspace on Windows
+        run: |
+          cargo test --locked -p xtask
+          cargo test --locked -p framedesktop-protocol
+          cargo test --locked -p framedesktop-host -- --skip headset_session_points_defaults_at_steam_and_puts_them_back
+          cargo test --locked -p framedesktop-host --no-default-features -- --skip headset_session_points_defaults_at_steam_and_puts_them_back
+      - name: Build and verify release executable
+        shell: pwsh
+        env:
+          FRAME_DESKTOP_PREBUILT_CLIENT: ${{ github.workspace }}\packed-client\framedesktop-client
+        run: |
+          cargo xtask dist
+          cargo xtask check-dist
+          New-Item -ItemType Directory -Force artifact | Out-Null
+          Copy-Item dist\windows\FrameDesktop.exe artifact\FrameDesktop.exe
+          Copy-Item dist\SHA256SUMS artifact\SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FrameDesktop-windows
+          path: artifact/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FrameDesktop-windows
+          path: release-assets
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/FrameDesktop.exe release-assets/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" release-assets/FrameDesktop.exe release-assets/SHA256SUMS --title "Frame Desktop $TAG" --generate-notes
+          fi

@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/protocol", "crates/host", "crates/client", "xtask"]
+
+# Distribution binaries (`cargo xtask dist`). A separate profile so the
+# release exe a running host uses is never replaced.
+[profile.dist]
+inherits = "release"
+debug = false
+strip = "symbols"

@@ -1,0 +1,17 @@
+{
+  "source": "builtin",
+  "applications": [
+    {
+      "app_key": "framedesktop.scene",
+      "launch_type": "binary",
+      "binary_path_windows": "FrameDesktop.exe",
+      "arguments": "",
+      "image_path": "frame-desktop-tile.png",
+      "strings": {
+        "en_us": {
+          "name": "Frame Desktop"
+        }
+      }
+    }
+  ]
+}

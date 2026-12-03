@@ -1,0 +1,9 @@
+/target
+/dist/
+/target-*/
+**/*.pdb
+decoded-back.png
+/.cursor/
+/assets/branding/
+/docs/
+/probes/

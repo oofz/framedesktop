@@ -1,0 +1,59 @@
+[package]
+name = "framedesktop-host"
+version = "0.1.0"
+edition = "2021"
+description = "Frame Desktop Windows host"
+publish = false
+
+[[bin]]
+name = "FrameDesktop"
+path = "src/main.rs"
+
+[features]
+default = ["dev"]
+# `--dev`, the dev log, FRAME_DESKTOP_* knobs, the overlay test card, and the
+# decoded-back and raw-frame dumps. Distribution builds turn it off with
+# `--no-default-features`; `cargo xtask dist` is the only supported way.
+dev = []
+
+[dependencies]
+anyhow = "1.0.104"
+framedesktop-protocol = { path = "../protocol" }
+getrandom = "0.2"
+openvr_sys = "2.1.4"
+png = "0.17"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Devices_Display",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_DxMediaObjects",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_Power",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Security_Cryptography",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_Multimedia",
+] }
