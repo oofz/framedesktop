@@ -117,26 +117,6 @@ cargo test --locked -p framedesktop-client
 cargo test --locked -p framedesktop-host -- --skip headset_session_points_defaults_at_steam_and_puts_them_back
 ```
 
-### Automated Builds on GitHub Actions
-
-Every push to `main` and every pull request runs `.github/workflows/build.yml`. The workflow tests and builds the Linux ARM64 client on Ubuntu. It then tests and builds `FrameDesktop.exe` with the client packed inside on Windows and uploads `FrameDesktop.exe` and `SHA256SUMS` as workflow artifacts.
-
-To publish a GitHub Release with `FrameDesktop.exe` attached:
-
-1. Create a version tag that starts with `v`:
-
-```sh
-git tag v0.1.0
-```
-
-2. Push the tag to GitHub:
-
-```sh
-git push origin v0.1.0
-```
-
-3. Wait for the **Build Frame Desktop** workflow to complete.
-
 ---
 
 ## Repository Structure
