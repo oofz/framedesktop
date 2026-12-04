@@ -150,7 +150,11 @@ pub(crate) fn paint_slider(draw: &DrawItem) {
 
 pub(crate) fn paint_tonal(draw: &DrawItem) {
     let pal = m3::current();
-    let label = if draw.ctl_id == ID_ADD_SCREEN as u32 { "Add screen" } else { "Remove screen" };
+    let label = match draw.ctl_id as i32 {
+        ID_ADD_SCREEN => "Add screen",
+        ID_HEADSET_APP => "Headset app",
+        _ => "Remove screen",
+    };
     paint_button(draw, label, pal.secondary_container, pal.on_secondary_container);
 }
 
@@ -443,7 +447,7 @@ pub(crate) fn paint_combo_item(lparam: LPARAM) -> bool {
         let draw = DrawItem { hdc, ..draw };
         match draw.ctl_id as i32 {
             ID_QUALITY => paint_slider(&draw),
-            ID_ADD_SCREEN | ID_REMOVE_SCREEN => paint_tonal(&draw),
+            ID_ADD_SCREEN | ID_REMOVE_SCREEN | ID_HEADSET_APP => paint_tonal(&draw),
             ID_MODE_SCENE | ID_MODE_STREAM => paint_mode(&draw),
             ID_SETTINGS => paint_settings_tab(&draw),
             _ => paint_switch(&draw),

@@ -150,6 +150,10 @@ pub(super) struct DeskPointer {
     pub(super) yield_anchor: Option<(i32, i32)>,
     /// Per-hand aim after tremor is taken out. Reset when the ray leaves the desktop.
     aim: [AimSoft; 2],
+    /// Click stabilizer (pre-trigger lookback, drag deadzone, double-click lock).
+    pub(super) click: framedesktop_protocol::click::ClickStabilizer,
+    pub(super) click_slot: Option<usize>,
+    pub(super) elapsed_ms: u64,
     /// Fractional vertical wheel notches accumulated from thumbstick Y.
     wheel_accum: f32,
 }
@@ -490,39 +494,37 @@ pub(super) fn plane_along_dir(menu: &SceneMenu, px_w: u32, px_h: u32, origin: [f
     ray_hit_panel(wide, ray).map(|hit| hit.along)
 }
 
-const SCROLL_DEADZONE: f32 = 0.08;
-const WHEEL_DELTA: f32 = 120.0;
-const SCROLL_LINEAR_NOTCHES_PER_SEC: f32 = 2.5;
-const SCROLL_QUAD_NOTCHES_PER_SEC: f32 = 15.5;
-
-/// Converts thumbstick Y deflection into high-resolution vertical Windows
-/// mouse-wheel units (`120` = one standard detent). Emits smooth per-frame
-/// velocity-proportional deltas instead of waiting for coarse `120`-unit
-/// chunks, and clears the accumulator inside the deadzone, on reversal, or
-/// when disabled so drift and mode switches never emit delayed scrolls.
 fn scroll_wheel_delta(accum: &mut f32, stick_y: f32, dt: f32, allowed: bool) -> i16 {
-    if !allowed || !stick_y.is_finite() || !dt.is_finite() || dt <= 0.0 || stick_y.abs() <= SCROLL_DEADZONE {
-        *accum = 0.0;
-        return 0;
-    }
-    if *accum != 0.0 && accum.signum() != stick_y.signum() {
-        *accum = 0.0;
-    }
-    let mag = ((stick_y.abs() - SCROLL_DEADZONE) / (1.0 - SCROLL_DEADZONE)).clamp(0.0, 1.0);
-    let notches_per_sec = SCROLL_LINEAR_NOTCHES_PER_SEC * mag + SCROLL_QUAD_NOTCHES_PER_SEC * mag * mag;
-    *accum += stick_y.signum() * notches_per_sec * WHEEL_DELTA * dt;
-    let units = accum.trunc();
-    if units == 0.0 {
-        return 0;
-    }
-    *accum -= units;
-    (units as i32).clamp(-1200, 1200) as i16
+    framedesktop_protocol::scroll::step(accum, stick_y, dt, allowed)
 }
 
 const PHYSICAL_MOUSE_MOVE_PX: i32 = 4;
 const PHYSICAL_MOUSE_HOLD: Duration = Duration::from_secs(30);
 const PHYSICAL_MOUSE_GRACE: Duration = Duration::from_millis(1200);
 const LASER_RECLAIM_MOVE_PX: i32 = 32;
+
+fn stabilize_desktop_hit(
+    pointer: &mut DeskPointer,
+    slot: Option<usize>,
+    hit: Option<(i32, i32)>,
+    trigger: bool,
+    dt: f32,
+    px_h: u32,
+) -> Option<(i32, i32)> {
+    let dt_safe = if dt.is_finite() && dt > 0.0 { dt.min(0.25) } else { 1.0 / 90.0 };
+    pointer.elapsed_ms = pointer.elapsed_ms.saturating_add((dt_safe * 1000.0).round() as u64);
+    if slot != pointer.click_slot {
+        pointer.click.clear();
+        pointer.click_slot = slot;
+    }
+    match hit {
+        Some((raw_x, raw_y)) => Some(pointer.click.update(pointer.elapsed_ms, raw_x, raw_y, trigger, px_h)),
+        None => {
+            pointer.click.reset_press();
+            None
+        }
+    }
+}
 
 pub(super) fn aim_mouse(
     capture: &Capture,
@@ -550,48 +552,42 @@ pub(super) fn aim_mouse(
     });
     if laser_yields(pointer, laser_hit, trigger_reclaim) {
         release_pointer(pointer);
+        pointer.click.clear();
+        pointer.click_slot = None;
         pointer.wheel_accum = 0.0;
         return;
     }
+    let trigger_now = slot.and_then(|s| hands[s].as_ref()).is_some_and(|hand| hand.trigger);
+    let stabilized = stabilize_desktop_hit(pointer, slot, laser_hit, trigger_now, dt, px_h);
     let mut scrolled = false;
-    if let Some(slot) = slot {
-        if let Some((x, y)) = hits[slot] {
-            if pointer.last != Some((x, y)) {
-                let rect = MonitorRect {
-                    left: capture.origin_x,
-                    top: capture.origin_y,
-                    width: px_w.max(1),
-                    height: px_h.max(1),
-                    source_width: capture.width.max(1),
-                    source_height: capture.height.max(1),
-                };
-                let _ = apply_mouse(rect, &MouseMove { x, y });
-                pointer.last = Some((x, y));
-                pointer.placed = Some(desktop_point(rect, &MouseMove { x, y }));
-                pointer.seen = pointer.placed;
-            }
-            let down = hands[slot].as_ref().is_some_and(|hand| hand.trigger);
-            if down && !trigger_was[slot] && !pointer.down {
-                let _ = apply_button(&Button { button: BUTTON_LEFT, down: true });
-                pointer.down = true;
-                pointer.slot = Some(slot);
-            }
-            let stick_y = hands[slot]
-                .as_ref()
-                .map(|hand| hand.stick_y)
-                .filter(|y| y.abs() > SCROLL_DEADZONE)
-                .or_else(|| {
-                    hands[1 - slot]
-                        .as_ref()
-                        .map(|hand| hand.stick_y)
-                        .filter(|y| y.abs() > SCROLL_DEADZONE)
-                })
-                .unwrap_or(0.0);
-            scrolled = true;
-            let delta = scroll_wheel_delta(&mut pointer.wheel_accum, stick_y, dt, allow_scroll);
-            if delta != 0 {
-                let _ = apply_wheel(&Wheel { delta, h_delta: 0 });
-            }
+    if let (Some(slot), Some((x, y))) = (slot, stabilized) {
+        if pointer.last != Some((x, y)) {
+            let rect = MonitorRect {
+                left: capture.origin_x,
+                top: capture.origin_y,
+                width: px_w.max(1),
+                height: px_h.max(1),
+                source_width: capture.width.max(1),
+                source_height: capture.height.max(1),
+            };
+            let _ = apply_mouse(rect, &MouseMove { x, y });
+            pointer.last = Some((x, y));
+            pointer.placed = Some(desktop_point(rect, &MouseMove { x, y }));
+            pointer.seen = pointer.placed;
+        }
+        if trigger_now && !trigger_was[slot] && !pointer.down {
+            let _ = apply_button(&Button { button: BUTTON_LEFT, down: true });
+            pointer.down = true;
+            pointer.slot = Some(slot);
+        }
+        let stick_y = framedesktop_protocol::scroll::pick_stick_y(
+            hands[slot].as_ref().map(|hand| hand.stick_y),
+            hands[1 - slot].as_ref().map(|hand| hand.stick_y),
+        );
+        scrolled = true;
+        let delta = scroll_wheel_delta(&mut pointer.wheel_accum, stick_y, dt, allow_scroll);
+        if delta != 0 {
+            let _ = apply_wheel(&Wheel { delta, h_delta: 0 });
         }
     }
     if !scrolled {
@@ -689,6 +685,9 @@ pub(super) fn release_pointer(pointer: &mut DeskPointer) {
         let _ = apply_button(&Button { button: BUTTON_LEFT, down: false });
         pointer.down = false;
         pointer.slot = None;
+    }
+    if pointer.click.is_pinned() || pointer.click.is_dragging() {
+        pointer.click.reset_press();
     }
 }
 
@@ -1019,5 +1018,36 @@ mod tests {
         assert!(update_laser_yield(&mut pointer, t_move3, Some((800, 400)), None, false));
         assert!(update_laser_yield(&mut pointer, t_move3 + Duration::from_millis(500), Some((800, 400)), Some((200, 200)), false));
         assert!(!update_laser_yield(&mut pointer, t_move3 + Duration::from_millis(1300), Some((800, 400)), Some((200, 200)), false));
+    }
+
+    #[test]
+    fn steamvr_desktop_pointer_freezes_clicks_unlocks_drags_and_locks_double_clicks() {
+        let mut pointer = DeskPointer::default();
+        let dt = 1.0 / 90.0;
+        let h = 1440;
+
+        // Hover at (900, 500) then recoil 15 px downward right as trigger engages.
+        assert_eq!(stabilize_desktop_hit(&mut pointer, Some(1), Some((900, 500)), false, dt, h), Some((900, 500)));
+        assert_eq!(stabilize_desktop_hit(&mut pointer, Some(1), Some((901, 500)), false, dt, h), Some((901, 500)));
+        assert_eq!(stabilize_desktop_hit(&mut pointer, Some(1), Some((904, 515)), true, dt, h), Some((900, 500)));
+        assert!(pointer.click.is_pinned());
+
+        // Jitter while holding stays pinned at (900, 500).
+        assert_eq!(stabilize_desktop_hit(&mut pointer, Some(1), Some((892, 520)), true, dt, h), Some((900, 500)));
+        // Clean release emits (900, 500).
+        assert_eq!(stabilize_desktop_hit(&mut pointer, Some(1), Some((908, 514)), false, dt, h), Some((900, 500)));
+
+        // Second click 110 ms later 20 px away locks onto (900, 500) for Windows double-click.
+        for _ in 0..10 {
+            let _ = stabilize_desktop_hit(&mut pointer, Some(1), Some((914, 514)), false, dt, h);
+        }
+        assert_eq!(stabilize_desktop_hit(&mut pointer, Some(1), Some((914, 514)), true, dt, h), Some((900, 500)));
+
+        // Intentional drag 60 px right breaks out of the deadzone immediately.
+        assert_eq!(stabilize_desktop_hit(&mut pointer, Some(1), Some((960, 514)), true, dt, h), Some((960, 514)));
+        assert!(pointer.click.is_dragging());
+
+        // Switching hands resets click state so a left-hand click never snaps to a right-hand click.
+        assert_eq!(stabilize_desktop_hit(&mut pointer, Some(0), Some((905, 505)), true, dt, h), Some((905, 505)));
     }
 }

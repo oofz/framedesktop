@@ -1,16 +1,16 @@
-//! Modal on the standalone window. One step, one filled button, both versions.
-//! SteamVR does not create it. Settings controls stay hidden until the copy
-//! finishes or the recorded client already matches.
+//! Modal on the standalone window. One step at a time through setup, install,
+//! and launch/pairing on the headset. SteamVR does not create it. Settings
+//! controls stay hidden until the wizard finishes or the recorded client
+//! already matches.
 
 use std::net::ToSocketAddrs;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
-
 use windows::Win32::Graphics::Gdi::{
-    DrawTextW, FillRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, HDC, HFONT, HGDIOBJ, OPAQUE,
+    DrawTextW, FillRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, DT_CENTER, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, HDC, HFONT, HGDIOBJ, OPAQUE,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -20,22 +20,25 @@ use windows::core::PCWSTR;
 use super::paint::{aa_gfx, drop_gfx, fill_round};
 use super::widgets::owner_button;
 use super::{
-    background_brush, bits, brush, child, colors, flat_theme, m3, px, ui_font, widget, ID_ADD_SCREEN, ID_AUDIO,
-    ID_ENCODER, ID_FPS, ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MONITOR, ID_QUALITY, ID_REMOVE_SCREEN, ID_SETTINGS,
-    ID_STARTUP, ID_STATUS, RADIUS,
+    background_brush, bits, brush, child, colors, flat_theme, m3, px, type_font, ui_font, widget, ID_ADD_SCREEN,
+    ID_AUDIO, ID_ENCODER, ID_FPS, ID_HEADSET_APP, ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MONITOR, ID_QUALITY,
+    ID_REMOVE_SCREEN, ID_SETTINGS, ID_STARTUP, ID_STATUS, RADIUS,
 };
 use crate::control::ControlHub;
 use crate::headsetinstall::{
-    self, address_ok, layout_modal, log_line, metrics, mode_card_bottom, modal_required, packed_client, presence_of,
-    run_and_wipe, this_pair, wrap_lines, ClientPresence, LiveTransport, MemoryPassword, ModalLayout, Operation, PairCheck,
-    PairInput, Session, Step, StepView, Surface, NOTICE_COPY, NOTICE_PAIR, NOTICE_REMOVE, NOTICE_REMOVED,
-    KEY_CLIENT_BUILD, KEY_CLIENT_PROTOCOL,
+    self, address_ok, debug_version_summary, layout_modal, log_line, merge_saved_address, metrics, mode_card_bottom,
+    modal_required, packed_client, presence_of_record, run_and_wipe, this_pair, wrap_lines, ClientPresence,
+    HostKeyPolicy, InstallError, InstallOutcome, LiveTransport, MemoryPassword, ModalLayout, Operation, PairCheck,
+    PairInput, Session, Step, StepView, Surface, KEY_CLIENT_ADDRESS, KEY_CLIENT_BUILD, KEY_CLIENT_PROTOCOL,
+    KEY_CLIENT_SETUP, NOTICE_PAIR,
 };
 
 const ID_NEXT: i32 = 230;
 const ID_VERB: i32 = 231;
 const ID_ADDRESS: i32 = 232;
 const ID_PASSWORD: i32 = 233;
+const ID_AUX: i32 = 234;
+const ID_CANCEL: i32 = 235;
 const ES_PASSWORD: u32 = 0x0020;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const WM_INSTALL_DONE: u32 = WM_APP + 41;
@@ -46,21 +49,26 @@ struct Fonts {
     title: isize,
     body: isize,
     label: isize,
+    digit: isize,
 }
 
 struct Ui {
     hwnd: isize,
     next: isize,
+    aux: isize,
     verb: isize,
+    cancel: isize,
     address: isize,
     password: isize,
     parent: isize,
     session: Session,
     pair: PairInput,
+    pair_code: String,
     hub: std::sync::Arc<ControlHub>,
     dpi: u32,
     fonts: Fonts,
     resolving: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    pending_result: Option<Result<InstallOutcome, InstallError>>,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -73,22 +81,50 @@ fn hwnd_of(bits: isize) -> HWND {
     HWND(bits as *mut core::ffi::c_void)
 }
 
-pub(crate) fn open_if_needed(parent: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
-    let steamvr = scene || crate::state::OVERLAY_MODE.load(Ordering::Relaxed);
-    let surface = if steamvr { Surface::SteamVr } else { Surface::Standalone };
-    let pair = this_pair();
+fn load_record(hub: &ControlHub, pair: &PairInput) -> (ClientPresence, Option<String>) {
     let stored = hub.settings.lock().ok().map(|settings| {
         (
             settings.get(KEY_CLIENT_PROTOCOL).map(|value| value.to_string()),
             settings.get(KEY_CLIENT_BUILD).map(|value| value.to_string()),
+            settings.get(KEY_CLIENT_SETUP).map(|value| value.to_string()),
+            settings.get(KEY_CLIENT_ADDRESS).map(|value| value.to_string()),
         )
     });
-    let (protocol, build) = stored.unwrap_or((None, None));
-    let presence = presence_of(protocol.as_deref(), build.as_deref(), &pair);
+    let (protocol, build, setup, saved_addr) = stored.unwrap_or((None, None, None, None));
+    let presence = presence_of_record(protocol.as_deref(), build.as_deref(), setup.as_deref(), pair);
+    (presence, saved_addr)
+}
+
+pub(crate) fn open_if_needed(parent: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
+    let steamvr = scene || crate::state::OVERLAY_MODE.load(Ordering::Relaxed);
+    let surface = if steamvr { Surface::SteamVr } else { Surface::Standalone };
+    let pair = this_pair();
+    let (presence, saved_addr) = load_record(hub, &pair);
     if !modal_required(surface, presence) {
         return;
     }
+    open_overlay(parent, hub, pair, presence, saved_addr, false);
+}
 
+/// Opens the headset app manager on demand from Settings -> Headset app,
+/// allowing reinstall, update, address change, or removal at any time.
+pub(crate) fn open_manual(parent: HWND, hub: &std::sync::Arc<ControlHub>) {
+    if lock().is_some() {
+        return;
+    }
+    let pair = this_pair();
+    let (presence, saved_addr) = load_record(hub, &pair);
+    open_overlay(parent, hub, pair, presence, saved_addr, true);
+}
+
+fn open_overlay(
+    parent: HWND,
+    hub: &std::sync::Arc<ControlHub>,
+    pair: PairInput,
+    presence: ClientPresence,
+    saved_addr: Option<String>,
+    manual: bool,
+) {
     register_class();
     let dpi = unsafe { GetDpiForWindow(parent) }.max(96);
     let mut client = RECT::default();
@@ -123,20 +159,37 @@ pub(crate) fn open_if_needed(parent: HWND, scene: bool, hub: &std::sync::Arc<Con
     let body = ui_font(dpi, 14, 400);
     let title_font = ui_font(dpi, 22, 400);
     let label_font = ui_font(dpi, 12, 500);
+    let digit_font = type_font(dpi, m3::HEADLINE_MEDIUM);
     let next = widget(hwnd, "BUTTON", "", bits(WS_TABSTOP.0 | BS_OWNERDRAW as u32), 0, 0, 10, 10, ID_NEXT, &body);
+    let aux = widget(hwnd, "BUTTON", "", bits(WS_TABSTOP.0 | BS_OWNERDRAW as u32), 0, 0, 10, 10, ID_AUX, &body);
     let verb = widget(hwnd, "BUTTON", "", bits(WS_TABSTOP.0 | BS_OWNERDRAW as u32), 0, 0, 10, 10, ID_VERB, &body);
+    let cancel = widget(hwnd, "BUTTON", "", bits(WS_TABSTOP.0 | BS_OWNERDRAW as u32), 0, 0, 10, 10, ID_CANCEL, &body);
     let address = widget(hwnd, "EDIT", "", bits(WS_TABSTOP.0 | ES_AUTOHSCROLL), 0, 0, 10, 10, ID_ADDRESS, &body);
     let password = widget(hwnd, "EDIT", "", bits(WS_TABSTOP.0 | ES_PASSWORD | ES_AUTOHSCROLL), 0, 0, 10, 10, ID_PASSWORD, &body);
-    let (Some(next), Some(verb), Some(address), Some(password)) = (next, verb, address, password) else {
+    let (Some(next), Some(aux), Some(verb), Some(cancel), Some(address), Some(password)) =
+        (next, aux, verb, cancel, address, password)
+    else {
         unsafe { let _ = DestroyWindow(hwnd); }
         return;
     };
     owner_button(next);
+    owner_button(aux);
     owner_button(verb);
+    owner_button(cancel);
     flatten_edit(address);
     flatten_edit(password);
 
-    let session = Session::start(headsetinstall::local_candidates(), presence);
+    let candidates = merge_saved_address(headsetinstall::local_candidates(), saved_addr.as_deref());
+    crate::devlog::action(format!(
+        "install overlay opened (manual={manual}, presence={presence:?}, {}, candidates={:?})",
+        debug_version_summary(&pair),
+        candidates.iter().map(|c| c.address.as_str()).collect::<Vec<_>>()
+    ));
+    let session = if manual {
+        Session::start_manual(candidates, presence)
+    } else {
+        Session::start(candidates, presence)
+    };
     let initial = session.typed_address.clone();
     set_window_text(address, &initial);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -148,36 +201,79 @@ pub(crate) fn open_if_needed(parent: HWND, scene: bool, hub: &std::sync::Arc<Con
         *guard = Some(Ui {
             hwnd: hwnd.0 as isize,
             next: next.0 as isize,
+            aux: aux.0 as isize,
             verb: verb.0 as isize,
+            cancel: cancel.0 as isize,
             address: address.0 as isize,
             password: password.0 as isize,
             parent: parent.0 as isize,
             session,
             pair,
+            pair_code: String::new(),
             hub: std::sync::Arc::clone(hub),
             dpi,
-            fonts: Fonts { title: title_font.0 as isize, body: body.0 as isize, label: label_font.0 as isize },
+            fonts: Fonts {
+                title: title_font.0 as isize,
+                body: body.0 as isize,
+                label: label_font.0 as isize,
+                digit: digit_font.0 as isize,
+            },
             resolving: Some(rx),
+            pending_result: None,
         });
     }
     hide_settings(parent);
     sync_children();
     unsafe {
         let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if let Some(ui) = lock().as_ref() {
+            if ui.session.step == Step::TypePassword {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd_of(ui.password)));
+            } else if ui.session.step == Step::ConfirmAddress {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd_of(ui.address)));
+            }
+        }
     }
 }
 
-pub(crate) fn keep_settings_covered(parent: HWND) {
-    let overlay = {
-        let guard = lock();
-        guard.as_ref().filter(|ui| !ui.session.finished && ui.parent == parent.0 as isize).map(|ui| ui.hwnd)
+pub(crate) fn sync_live_state(parent: HWND, pair_code: &str, connected: bool) {
+    let pairing_required = crate::state::PAIRING_REQUIRED.load(Ordering::Relaxed);
+    let (close_target, repaint, keep_overlay) = {
+        let mut guard = lock();
+        let Some(ui) = guard.as_mut().filter(|ui| !ui.session.finished && ui.parent == parent.0 as isize) else {
+            return;
+        };
+        let mut changed = false;
+        if ui.pair_code != pair_code {
+            ui.pair_code = pair_code.to_string();
+            if ui.session.step == Step::LaunchAndPair {
+                changed = true;
+            }
+        }
+        let was_waiting = ui.session.paired_waiting_connect;
+        let auto_finished = ui.session.on_connection_update(connected, pairing_required);
+        if ui.session.paired_waiting_connect != was_waiting {
+            changed = true;
+        }
+        if auto_finished {
+            (Some((hwnd_of(ui.parent), hwnd_of(ui.hwnd))), false, None)
+        } else {
+            (None, changed, Some(ui.hwnd))
+        }
     };
-    let Some(overlay) = overlay else {
+    if let Some((parent_hwnd, overlay_hwnd)) = close_target {
+        reveal_settings(parent_hwnd);
+        unsafe { let _ = DestroyWindow(overlay_hwnd); }
         return;
-    };
-    hide_settings(parent);
-    unsafe {
-        let _ = SetWindowPos(hwnd_of(overlay), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if repaint {
+        sync_children();
+    }
+    if let Some(overlay) = keep_overlay {
+        hide_settings(parent);
+        unsafe {
+            let _ = SetWindowPos(hwnd_of(overlay), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
 }
 
@@ -194,7 +290,7 @@ fn reveal_settings(parent: HWND) {
     super::redraw::invalidate_all(parent);
 }
 
-fn covered_ids() -> [i32; 13] {
+fn covered_ids() -> [i32; 14] {
     [
         ID_STATUS,
         ID_ENCODER,
@@ -204,6 +300,7 @@ fn covered_ids() -> [i32; 13] {
         ID_LIGHT_MODE,
         ID_STARTUP,
         ID_FPS,
+        ID_HEADSET_APP,
         ID_ADD_SCREEN,
         ID_REMOVE_SCREEN,
         ID_LINK_DEBUG,
@@ -267,11 +364,18 @@ unsafe extern "system" fn install_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             LRESULT(brush(colors().field).0 as isize)
         }
         WM_INSTALL_DONE => {
-            on_done(wparam.0 != 0);
+            on_done();
             LRESULT(0)
         }
         WM_DESTROY => {
-            let _ = lock().take();
+            if let Some(ui) = lock().take() {
+                unsafe {
+                    use windows::Win32::Graphics::Gdi::DeleteObject;
+                    if ui.fonts.digit != 0 {
+                        let _ = DeleteObject(HGDIOBJ(ui.fonts.digit as *mut core::ffi::c_void));
+                    }
+                }
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -290,7 +394,7 @@ fn paint(hwnd: HWND) {
             None
         }
     };
-    if let Some((dpi, fonts, view, layout)) = view {
+    if let Some((dpi, fonts, view, layout, busy)) = view {
         let pal = m3::current();
         unsafe {
             let _ = FillRect(dc, &paint.rcPaint, background_brush());
@@ -301,20 +405,33 @@ fn paint(hwnd: HWND) {
                     let field_radius = px(dpi, 8);
                     fill_round(gfx, field.x, field.y, field.right(), field.bottom(), field_radius, pal.surface_container_high);
                 }
+                if let Some(code_rect) = layout.pair_code {
+                    let digits: Vec<char> = view.pair_code.chars().collect();
+                    let cells = code_cell_rects(dpi, code_rect, digits.len());
+                    let cell_radius = px(dpi, m3::SHAPE_M);
+                    for cell in &cells {
+                        fill_round(gfx, cell.left, cell.top, cell.right, cell.bottom, cell_radius, pal.primary_container);
+                    }
+                }
                 drop_gfx(gfx);
             }
         }
         let m = metrics(dpi);
+        let body_color = if view.body_is_error {
+            pal.error
+        } else if busy {
+            pal.on_surface
+        } else {
+            pal.on_surface_variant
+        };
         draw_block(dc, layout.step_count, &view.step_count(), m.label_size, m.label_line, m.slack, fonts.label, pal.on_surface_variant);
         draw_block(dc, layout.title, view.title, m.title_size, m.title_line, m.slack, fonts.title, pal.on_surface);
-        draw_block(dc, layout.body, &view.body, m.body_size, m.body_line, m.slack, fonts.body, pal.on_surface_variant);
-        let mut y = layout.versions.y;
-        for line in &view.versions {
-            let height = wrap_lines(line, (layout.versions.w - m.slack).max(1), |text| crate::font::regular().width(text, m.body_size as f32)).len().max(1) as i32
-                * m.body_line;
-            let rect = headsetinstall::PxRect { x: layout.versions.x, y, w: layout.versions.w, h: height };
-            draw_block(dc, rect, line, m.body_size, m.body_line, m.slack, fonts.body, pal.on_surface_variant);
-            y += height;
+        draw_block(dc, layout.body, &view.body, m.body_size, m.body_line, m.slack, fonts.body, body_color);
+        if let Some(code_rect) = layout.pair_code {
+            draw_pair_code_digits(dc, dpi, code_rect, &view.pair_code, fonts.digit, pal.on_primary_container);
+        }
+        if let (Some(hint_rect), Some(hint)) = (layout.pair_hint, view.pair_hint) {
+            draw_block(dc, hint_rect, hint, m.label_size, m.label_line, m.slack, fonts.label, pal.on_surface_variant);
         }
     }
     unsafe {
@@ -322,13 +439,55 @@ fn paint(hwnd: HWND) {
     }
 }
 
-fn paint_model(ui: &Ui) -> (u32, Fonts, StepView, ModalLayout) {
-    let view = ui.session.view(&ui.pair);
+fn code_cell_rects(dpi: u32, area: headsetinstall::PxRect, digits: usize) -> Vec<RECT> {
+    if digits == 0 {
+        return Vec::new();
+    }
+    const GROUP: usize = 3;
+    let groups = digits.div_ceil(GROUP).max(1);
+    let gap = px(dpi, m3::SPACE_2);
+    let group_gap = px(dpi, m3::SPACE_3 * 2);
+    let gaps = digits.saturating_sub(groups) as i32 * gap + (groups as i32 - 1) * group_gap;
+    let cell_w = ((area.w - gaps) / digits as i32).max(1);
+    let used = cell_w * digits as i32 + gaps;
+    let mut x = area.x + (area.w - used) / 2;
+    let mut cells = Vec::with_capacity(digits);
+    for index in 0..digits {
+        if index > 0 {
+            x += if index % GROUP == 0 { group_gap } else { gap };
+        }
+        cells.push(RECT { left: x, top: area.y, right: x + cell_w, bottom: area.bottom() });
+        x += cell_w;
+    }
+    cells
+}
+
+fn draw_pair_code_digits(dc: HDC, dpi: u32, area: headsetinstall::PxRect, code: &str, font: isize, color: u32) {
+    let digits: Vec<char> = code.chars().collect();
+    let cells = code_cell_rects(dpi, area, digits.len());
+    unsafe {
+        let _ = SetBkMode(dc, windows::Win32::Graphics::Gdi::TRANSPARENT);
+        let _ = SetTextColor(dc, COLORREF(color));
+        let font = HFONT(font as *mut core::ffi::c_void);
+        let old = if font.0.is_null() { HGDIOBJ::default() } else { SelectObject(dc, HGDIOBJ(font.0)) };
+        for (digit, cell) in digits.iter().zip(&cells) {
+            let mut glyph: Vec<u16> = digit.to_string().encode_utf16().collect();
+            let mut target = *cell;
+            let _ = DrawTextW(dc, &mut glyph, &mut target, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        if !old.0.is_null() {
+            let _ = SelectObject(dc, old);
+        }
+    }
+}
+
+fn paint_model(ui: &Ui) -> (u32, Fonts, StepView, ModalLayout, bool) {
+    let view = ui.session.view(&ui.pair_code);
     let m = metrics(ui.dpi);
     let (width, height) = client_size(ui.hwnd);
     let measure = |text: &str, size: i32| crate::font::regular().width(text, size as f32);
     let layout = layout_modal(width, height, &m, &view, &measure);
-    (ui.dpi, Fonts { title: ui.fonts.title, body: ui.fonts.body, label: ui.fonts.label }, view, layout)
+    (ui.dpi, ui.fonts, view, layout, ui.session.busy)
 }
 
 fn draw_block(dc: HDC, rect: headsetinstall::PxRect, text: &str, size: i32, line: i32, slack: i32, font: isize, color: u32) {
@@ -365,7 +524,7 @@ fn paint_button(lparam: LPARAM) -> bool {
         return false;
     }
     let id = draw.ctl_id as i32;
-    if id != ID_NEXT && id != ID_VERB {
+    if !matches!(id, ID_NEXT | ID_AUX | ID_VERB | ID_CANCEL) {
         return false;
     }
     let filled = id == ID_NEXT;
@@ -374,8 +533,14 @@ fn paint_button(lparam: LPARAM) -> bool {
         let Some(ui) = guard.as_ref() else {
             return false;
         };
-        let view = ui.session.view(&ui.pair);
-        let label = if filled { view.button.to_string() } else { view.verb.unwrap_or("").to_string() };
+        let view = ui.session.view(&ui.pair_code);
+        let label = match id {
+            ID_NEXT => view.button.to_string(),
+            ID_AUX => view.aux.unwrap_or("").to_string(),
+            ID_VERB => view.verb.unwrap_or("").to_string(),
+            ID_CANCEL => view.cancel.unwrap_or("").to_string(),
+            _ => String::new(),
+        };
         (label, ui.fonts.body, ui.dpi)
     };
     let m = metrics(dpi);
@@ -418,10 +583,50 @@ fn on_command(wparam: WPARAM) {
     if notify != BN_CLICKED as u32 {
         return;
     }
-    if id == ID_VERB {
+    if id == ID_AUX {
+        on_aux();
+    } else if id == ID_VERB {
         on_verb();
+    } else if id == ID_CANCEL {
+        on_cancel();
     } else if id == ID_NEXT {
         on_primary();
+    }
+}
+
+fn on_aux() {
+    let address = {
+        let mut guard = lock();
+        let Some(ui) = guard.as_mut() else {
+            return;
+        };
+        if ui.session.busy {
+            return;
+        }
+        ui.session.aux_action();
+        Some((ui.address, ui.session.typed_address.clone()))
+    };
+    if let Some((edit, text)) = address {
+        set_window_text(hwnd_of(edit), &text);
+    }
+    sync_children();
+}
+
+fn on_cancel() {
+    let close = {
+        let mut guard = lock();
+        let Some(ui) = guard.as_mut() else {
+            return;
+        };
+        if ui.session.busy || !ui.session.dismissible {
+            return;
+        }
+        ui.session.finished = true;
+        Some((hwnd_of(ui.parent), hwnd_of(ui.hwnd)))
+    };
+    if let Some((parent, overlay)) = close {
+        reveal_settings(parent);
+        unsafe { let _ = DestroyWindow(overlay); }
     }
 }
 
@@ -449,7 +654,7 @@ fn on_verb() {
 }
 
 fn on_primary() {
-    let launch = {
+    let (launch, close) = {
         let mut guard = lock();
         let Some(ui) = guard.as_mut() else {
             return;
@@ -466,14 +671,18 @@ fn on_primary() {
             ui.session.set_password(&text);
             zero_string(&mut text);
         }
-        if !ui.session.advance() {
-            None
+        let should_run = ui.session.advance();
+        if ui.session.finished {
+            (None, Some((hwnd_of(ui.parent), hwnd_of(ui.hwnd))))
+        } else if !should_run {
+            (None, None)
         } else if matches!(ui.session.operation, Operation::Install | Operation::Update)
             && (headsetinstall::check_pair(&ui.pair) != PairCheck::Accepted || packed_client().is_empty())
         {
             ui.session.notice = NOTICE_PAIR.to_string();
+            ui.session.notice_is_error = true;
             ui.session.password.wipe();
-            None
+            (None, None)
         } else {
             let mut secret = MemoryPassword::default();
             if let Some(text) = ui.session.password.expose() {
@@ -481,15 +690,25 @@ fn on_primary() {
             }
             ui.session.password.wipe();
             ui.session.busy = true;
-            Some(Launch {
-                hwnd: ui.hwnd,
-                operation: ui.session.operation,
-                address: ui.session.typed_address.clone(),
-                secret,
-                pair: ui.pair.clone(),
-            })
+            ui.pending_result = None;
+            (
+                Some(Launch {
+                    hwnd: ui.hwnd,
+                    operation: ui.session.operation,
+                    address: ui.session.typed_address.clone(),
+                    policy: ui.session.host_key_policy(),
+                    secret,
+                    pair: ui.pair.clone(),
+                }),
+                None,
+            )
         }
     };
+    if let Some((parent, overlay)) = close {
+        reveal_settings(parent);
+        unsafe { let _ = DestroyWindow(overlay); }
+        return;
+    }
     if let Some(launch) = launch {
         spawn_install(launch);
     }
@@ -500,57 +719,81 @@ struct Launch {
     hwnd: isize,
     operation: Operation,
     address: String,
+    policy: HostKeyPolicy,
     secret: MemoryPassword,
     pair: PairInput,
 }
 
 fn spawn_install(launch: Launch) {
     std::thread::spawn(move || {
-        let Launch { hwnd, operation, address, mut secret, pair } = launch;
+        let Launch { hwnd, operation, address, policy, mut secret, pair } = launch;
         let bytes = packed_client();
-        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_and_wipe(operation, &address, &mut secret, bytes, &pair, &mut LiveTransport).is_ok()
-        }))
-        .unwrap_or(false);
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut transport = LiveTransport::new(policy);
+            run_and_wipe(operation, &address, &mut secret, bytes, &pair, &mut transport)
+        })) {
+            Ok(res) => res,
+            Err(_) => {
+                crate::devlog::error("headset installer worker panicked");
+                Err(InstallError::Transport)
+            }
+        };
         let _ = secret;
+        {
+            let mut guard = lock();
+            if let Some(ui) = guard.as_mut() {
+                if ui.hwnd == hwnd {
+                    ui.pending_result = Some(result);
+                }
+            }
+        }
         unsafe {
-            let _ = PostMessageW(Some(hwnd_of(hwnd)), WM_INSTALL_DONE, WPARAM(if ok { 1 } else { 0 }), LPARAM(0));
+            let _ = PostMessageW(Some(hwnd_of(hwnd)), WM_INSTALL_DONE, WPARAM(0), LPARAM(0));
         }
     });
 }
 
-fn on_done(ok: bool) {
+fn on_done() {
     let done = {
         let mut guard = lock();
         let Some(ui) = guard.as_mut() else {
             return;
         };
-        ui.session.busy = false;
-        ui.session.password.wipe();
+        let result = ui.pending_result.take().unwrap_or(Err(InstallError::Transport));
         let operation = ui.session.operation;
         let address = ui.session.typed_address.clone();
-        if ok && operation != Operation::Remove {
+        if result.is_ok() {
             if let Ok(mut settings) = ui.hub.settings.lock() {
-                headsetinstall::apply_client_record(&mut settings.values, operation, ui.pair.client.as_ref());
+                let client = if operation == Operation::Remove { None } else { ui.pair.client.as_ref() };
+                headsetinstall::apply_client_record(&mut settings.values, operation, client);
+                headsetinstall::apply_client_address(&mut settings.values, operation, &address);
                 settings.save();
             }
-            ui.session.finished = true;
-            ui.session.presence = ClientPresence::Compatible;
-            crate::devlog::action(log_line(operation, &address, true));
-            Some((hwnd_of(ui.parent), hwnd_of(ui.hwnd)))
-        } else if ok {
-            if let Ok(mut settings) = ui.hub.settings.lock() {
-                headsetinstall::apply_client_record(&mut settings.values, Operation::Remove, None);
-                settings.save();
-            }
-            ui.session.presence = ClientPresence::Absent;
-            ui.session.operation = Operation::Install;
-            ui.session.notice = NOTICE_REMOVED.to_string();
-            crate::devlog::action(log_line(operation, &address, true));
-            None
+            crate::devlog::action(log_line(operation, &address, &result));
         } else {
-            ui.session.notice = if operation == Operation::Remove { NOTICE_REMOVE } else { NOTICE_COPY }.to_string();
-            crate::devlog::action(log_line(operation, &address, false));
+            crate::devlog::error(log_line(operation, &address, &result));
+        }
+        let finished = ui.session.apply_result(&result);
+        if !finished && ui.session.step == Step::LaunchAndPair {
+            let connected = crate::state::CLIENT_CONNECTED.load(Ordering::Relaxed);
+            let pairing_required = crate::state::PAIRING_REQUIRED.load(Ordering::Relaxed);
+            if pairing_required && !connected {
+                ui.pair_code = ui
+                    .hub
+                    .pairing_code()
+                    .or_else(|| ui.hub.open_pairing())
+                    .unwrap_or_default();
+            } else {
+                ui.pair_code.clear();
+            }
+            if ui.session.on_connection_update(connected, pairing_required) {
+                Some((hwnd_of(ui.parent), hwnd_of(ui.hwnd)))
+            } else {
+                None
+            }
+        } else if finished {
+            Some((hwnd_of(ui.parent), hwnd_of(ui.hwnd)))
+        } else {
             None
         }
     };
@@ -571,47 +814,67 @@ fn sync_children() {
         poll_resolve(ui);
         let (width, height) = client_size(ui.hwnd);
         let m = metrics(ui.dpi);
-        let view = ui.session.view(&ui.pair);
+        let view = ui.session.view(&ui.pair_code);
         let measure = |text: &str, size: i32| crate::font::regular().width(text, size as f32);
         let layout = layout_modal(width, height, &m, &view, &measure);
         ChildPlan {
             next: ui.next,
+            aux: ui.aux,
             verb: ui.verb,
+            cancel: ui.cancel,
             address: ui.address,
             password: ui.password,
             overlay: ui.hwnd,
             layout,
             show_address: ui.session.step == Step::ConfirmAddress,
             show_password: ui.session.step == Step::TypePassword,
+            show_aux: view.aux.is_some(),
             show_verb: view.verb.is_some(),
+            show_cancel: view.cancel.is_some(),
         }
     };
     place(&plan);
     unsafe {
         let _ = super::InvalidateRect(hwnd_of(plan.overlay), std::ptr::null(), 0);
         let _ = super::InvalidateRect(hwnd_of(plan.next), std::ptr::null(), 0);
+        let _ = super::InvalidateRect(hwnd_of(plan.aux), std::ptr::null(), 0);
         let _ = super::InvalidateRect(hwnd_of(plan.verb), std::ptr::null(), 0);
+        let _ = super::InvalidateRect(hwnd_of(plan.cancel), std::ptr::null(), 0);
     }
 }
 
 struct ChildPlan {
     next: isize,
+    aux: isize,
     verb: isize,
+    cancel: isize,
     address: isize,
     password: isize,
     overlay: isize,
     layout: ModalLayout,
     show_address: bool,
     show_password: bool,
+    show_aux: bool,
     show_verb: bool,
+    show_cancel: bool,
 }
 
 fn place(plan: &ChildPlan) {
     move_child(plan.next, plan.layout.button, true);
+    if let Some(aux) = plan.layout.aux {
+        move_child(plan.aux, aux, plan.show_aux);
+    } else {
+        unsafe { let _ = ShowWindow(hwnd_of(plan.aux), SW_HIDE); }
+    }
     if let Some(verb) = plan.layout.verb {
         move_child(plan.verb, verb, plan.show_verb);
     } else {
         unsafe { let _ = ShowWindow(hwnd_of(plan.verb), SW_HIDE); }
+    }
+    if let Some(cancel) = plan.layout.cancel {
+        move_child(plan.cancel, cancel, plan.show_cancel);
+    } else {
+        unsafe { let _ = ShowWindow(hwnd_of(plan.cancel), SW_HIDE); }
     }
     if let Some(edit) = plan.layout.field_edit {
         move_child(plan.address, edit, plan.show_address);
@@ -700,4 +963,3 @@ fn resolve_frame() -> Option<String> {
         std::net::IpAddr::V6(_) => None,
     })
 }
-

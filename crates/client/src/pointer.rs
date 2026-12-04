@@ -172,6 +172,18 @@ impl OneEuroFilter {
         }
     }
 
+    /// Updates `min_cutoff` and `beta` in place without clearing filter
+    /// history, avoiding a single-frame discontinuity on state transitions
+    /// (such as pulling or releasing a trigger).
+    pub fn set_params(&mut self, min_cutoff: f32, beta: f32) {
+        if min_cutoff.is_finite() {
+            self.min_cutoff = min_cutoff.max(1e-4);
+        }
+        if beta.is_finite() {
+            self.beta = beta.max(0.0);
+        }
+    }
+
     /// Forgets all history; the next sample passes through unchanged.
     pub fn reset(&mut self) {
         self.x_prev = None;
@@ -239,6 +251,13 @@ impl OneEuroFilter3 {
         }
     }
 
+    /// Updates `min_cutoff` and `beta` across all axes without resetting history.
+    pub fn set_params(&mut self, min_cutoff: f32, beta: f32) {
+        for axis in &mut self.axes {
+            axis.set_params(min_cutoff, beta);
+        }
+    }
+
     /// Forgets all history on every axis.
     pub fn reset(&mut self) {
         for axis in &mut self.axes {
@@ -279,6 +298,12 @@ impl RaySmoother {
             filter: OneEuroFilter3::new(min_cutoff, beta),
             last_dir: None,
         }
+    }
+
+    /// Updates filter tuning without clearing history, preventing a raw-ray
+    /// jump when switching between hover and drag modes.
+    pub fn set_params(&mut self, min_cutoff: f32, beta: f32) {
+        self.filter.set_params(min_cutoff, beta);
     }
 
     /// Forgets history (e.g. when the pointing hand changes); the next
@@ -519,6 +544,26 @@ mod tests {
         assert!(
             out_spread < raw_spread * 0.6,
             "smoothed spread {out_spread} vs raw {raw_spread}"
+        );
+    }
+
+    #[test]
+    fn ray_smoother_set_params_keeps_continuity_without_jumping() {
+        let mut smoother = RaySmoother::new(3.5, 25.0);
+        let steady = Vec3::new(0.0, 0.0, -1.0);
+        for _ in 0..30 {
+            smoother.smooth(steady, DT);
+        }
+        let before = smoother.last().unwrap();
+        // Switch to tighter drag tuning and feed a single-frame tremor spike:
+        // history stays intact so the output barely moves instead of jumping
+        // straight to the raw spike as a reset filter would.
+        smoother.set_params(2.0, 18.0);
+        let spike = Vec3::new(0.05, 0.0, -1.0).normalized();
+        let after = smoother.smooth(spike, DT);
+        assert!(
+            after.sub(before).length() < spike.sub(before).length() * 0.4,
+            "switching params jumped too far: before={before:?} after={after:?} spike={spike:?}"
         );
     }
 

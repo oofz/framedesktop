@@ -46,10 +46,12 @@ pub(super) struct EyeTarget {
 
 pub(super) struct Gpu {
     pub(super) vs: ID3D11VertexShader,
+    pub(super) sky_vs: ID3D11VertexShader,
     pub(super) ps: ID3D11PixelShader,
     pub(super) flat_ps: ID3D11PixelShader,
+    pub(super) beam_ps: ID3D11PixelShader,
     pub(super) dot_ps: ID3D11PixelShader,
-    pub(super) sky_ps: ID3D11PixelShader,
+    pub(super) sky_ps: [ID3D11PixelShader; 4],
     pub(super) layout: ID3D11InputLayout,
     pub(super) panel_vb: ID3D11Buffer,
     pub(super) panel_ib: ID3D11Buffer,
@@ -81,10 +83,14 @@ pub(super) struct Gpu {
     pub(super) menu_srv: Option<ID3D11ShaderResourceView>,
     pub(super) bar_tex: Option<ID3D11Texture2D>,
     pub(super) bar_srv: Option<ID3D11ShaderResourceView>,
+    pub(super) bar_hint_tex: Option<ID3D11Texture2D>,
+    pub(super) bar_hint_srv: Option<ID3D11ShaderResourceView>,
     pub(super) kb_tex: Option<ID3D11Texture2D>,
     pub(super) kb_srv: Option<ID3D11ShaderResourceView>,
     pub(super) tools_tex: Option<ID3D11Texture2D>,
     pub(super) tools_srv: Option<ID3D11ShaderResourceView>,
+    pub(super) tools_hint_tex: Option<ID3D11Texture2D>,
+    pub(super) tools_hint_srv: Option<ID3D11ShaderResourceView>,
     pub(super) ui_ps: ID3D11PixelShader,
     pub(super) blend: ID3D11BlendState,
     pub(super) ui_depth: ID3D11DepthStencilState,
@@ -104,22 +110,51 @@ impl Gpu {
     pub(super) fn new(device: &ID3D11Device) -> Result<Self> {
         unsafe {
             let vs_blob = compile_shader(VS_SOURCE, pcstr(b"vs_main\0"), pcstr(b"vs_5_0\0"))?;
+            let sky_vs_blob = compile_shader(SKY_VS_SOURCE, pcstr(b"vs_sky\0"), pcstr(b"vs_5_0\0"))?;
             let ps_blob = compile_shader(PS_SOURCE, pcstr(b"ps_main\0"), pcstr(b"ps_5_0\0"))?;
             let flat_ps_blob = compile_shader(FLAT_PS_SOURCE, pcstr(b"ps_flat\0"), pcstr(b"ps_5_0\0"))?;
+            let beam_ps_blob = compile_shader(BEAM_PS_SOURCE, pcstr(b"ps_beam\0"), pcstr(b"ps_5_0\0"))?;
             let dot_ps_blob = compile_shader(DOT_PS_SOURCE, pcstr(b"ps_dot\0"), pcstr(b"ps_5_0\0"))?;
-            let sky_ps_blob = compile_shader(SKY_PS_SOURCE, pcstr(b"ps_sky\0"), pcstr(b"ps_5_0\0"))?;
             let ui_ps_blob = compile_shader(UI_PS_SOURCE, pcstr(b"ps_ui\0"), pcstr(b"ps_5_0\0"))?;
+            let sky_entries: [&[u8]; 4] = [
+                b"ps_sky_sunrise\0",
+                b"ps_sky_matrix\0",
+                b"ps_sky_cyberpunk\0",
+                b"ps_sky_forest\0",
+            ];
+            let sky_blobs: Vec<Result<Vec<u8>>> = std::thread::scope(|s| {
+                let handles: Vec<_> = sky_entries
+                    .iter()
+                    .map(|&entry| {
+                        s.spawn(move || {
+                            let blob = compile_shader(SKY_PS_SOURCE, pcstr(entry), pcstr(b"ps_5_0\0"))?;
+                            Ok(blob_bytes(&blob).to_vec())
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("sky compile thread")).collect()
+            });
             let vs_bytes = blob_bytes(&vs_blob);
             let mut vs = None;
             device.CreateVertexShader(vs_bytes, None::<&ID3D11ClassLinkage>, Some(&mut vs))?;
+            let mut sky_vs = None;
+            device.CreateVertexShader(blob_bytes(&sky_vs_blob), None::<&ID3D11ClassLinkage>, Some(&mut sky_vs))?;
             let mut ps = None;
             device.CreatePixelShader(blob_bytes(&ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut ps))?;
             let mut flat_ps = None;
             device.CreatePixelShader(blob_bytes(&flat_ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut flat_ps))?;
+            let mut beam_ps = None;
+            device.CreatePixelShader(blob_bytes(&beam_ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut beam_ps))?;
             let mut dot_ps = None;
             device.CreatePixelShader(blob_bytes(&dot_ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut dot_ps))?;
-            let mut sky_ps = None;
-            device.CreatePixelShader(blob_bytes(&sky_ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut sky_ps))?;
+            let mut sky_ps_vec = Vec::with_capacity(4);
+            for bytes in sky_blobs {
+                let bytes = bytes?;
+                let mut shader = None;
+                device.CreatePixelShader(&bytes, None::<&ID3D11ClassLinkage>, Some(&mut shader))?;
+                sky_ps_vec.push(shader.context("sky shader")?);
+            }
+            let sky_ps: [ID3D11PixelShader; 4] = sky_ps_vec.try_into().ok().context("sky shader count")?;
             let mut ui_ps = None;
             device.CreatePixelShader(blob_bytes(&ui_ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut ui_ps))?;
             let elements = [
@@ -246,10 +281,12 @@ impl Gpu {
             device.CreateBlendState(&blend_desc, Some(&mut blend))?;
             Ok(Self {
                 vs: vs.context("vertex shader")?,
+                sky_vs: sky_vs.context("sky vertex shader")?,
                 ps: ps.context("pixel shader")?,
                 flat_ps: flat_ps.context("flat pixel shader")?,
+                beam_ps: beam_ps.context("beam pixel shader")?,
                 dot_ps: dot_ps.context("cursor dot shader")?,
-                sky_ps: sky_ps.context("sky shader")?,
+                sky_ps,
                 layout: layout.context("input layout")?,
                 panel_vb,
                 panel_ib,
@@ -281,10 +318,14 @@ impl Gpu {
                 menu_srv: None,
                 bar_tex: None,
                 bar_srv: None,
+                bar_hint_tex: None,
+                bar_hint_srv: None,
                 kb_tex: None,
                 kb_srv: None,
                 tools_tex: None,
                 tools_srv: None,
+                tools_hint_tex: None,
+                tools_hint_srv: None,
                 ui_ps: ui_ps.context("ui shader")?,
                 blend: blend.context("ui blend")?,
                 ui_depth: ui_depth.context("ui depth")?,
@@ -363,6 +404,25 @@ impl Gpu {
         Ok(())
     }
 
+    pub(super) fn upload_bar_hint(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, pixels: &[u8]) -> Result<()> {
+        let (width, height) = crate::scene_menu::bar_tex_size();
+        let expect = (width * height * 4) as usize;
+        if pixels.len() != expect {
+            bail!("bar hint bitmap is {} bytes", pixels.len());
+        }
+        if self.bar_hint_srv.is_none() {
+            let (texture, view) = rgba_texture(device, width, height, pixels)?;
+            self.bar_hint_tex = Some(texture);
+            self.bar_hint_srv = Some(view);
+            return Ok(());
+        }
+        let texture = self.bar_hint_tex.as_ref().context("bar hint texture")?;
+        unsafe {
+            context.UpdateSubresource(texture, 0, None, pixels.as_ptr() as *const _, width * 4, 0);
+        }
+        Ok(())
+    }
+
     pub(super) fn upload_tools(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, pixels: &[u8]) -> Result<()> {
         let (width, height) = crate::scene_widgets::tools_px();
         let expect = (width * height * 4) as usize;
@@ -376,6 +436,25 @@ impl Gpu {
             return Ok(());
         }
         let texture = self.tools_tex.as_ref().context("tools texture")?;
+        unsafe {
+            context.UpdateSubresource(texture, 0, None, pixels.as_ptr() as *const _, width * 4, 0);
+        }
+        Ok(())
+    }
+
+    pub(super) fn upload_tools_hint(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, pixels: &[u8]) -> Result<()> {
+        let (width, height) = crate::scene_widgets::tools_px();
+        let expect = (width * height * 4) as usize;
+        if pixels.len() != expect {
+            bail!("tools hint bitmap is {} bytes", pixels.len());
+        }
+        if self.tools_hint_srv.is_none() {
+            let (texture, view) = rgba_texture(device, width, height, pixels)?;
+            self.tools_hint_tex = Some(texture);
+            self.tools_hint_srv = Some(view);
+            return Ok(());
+        }
+        let texture = self.tools_hint_tex.as_ref().context("tools hint texture")?;
         unsafe {
             context.UpdateSubresource(texture, 0, None, pixels.as_ptr() as *const _, width * 4, 0);
         }

@@ -60,6 +60,12 @@ pub fn bar(hot: Option<usize>, light_mode: bool) -> Vec<u8> {
     crate::scene_widgets::bar_rgba(&labels, Some(super::BarItem::Standalone.index()), hot, light_mode)
 }
 
+/// Quiet rest-state reveal indicator for the bottom menu bar.
+pub fn bar_hint(light_mode: bool) -> Vec<u8> {
+    let labels = super::bar_label_list();
+    crate::scene_widgets::bar_hint_rgba(&labels, light_mode)
+}
+
 pub fn raster(menu: &SceneMenu) -> Vec<u8> {
     if menu.themes {
         let cards = (0..THEME_COUNT)

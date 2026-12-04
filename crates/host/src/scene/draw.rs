@@ -51,6 +51,9 @@ pub(super) fn draw_and_submit(
     theme: u8,
     time_s: f32,
     open_t: f32,
+    bar_fade: f32,
+    icon_fade: f32,
+    keyboard_open: bool,
     curve: f32,
     panel_w: f32,
     panel_h: f32,
@@ -95,11 +98,16 @@ pub(super) fn draw_and_submit(
             context.VSSetShader(&gpu.vs, None);
             if theme > 0 {
                 let head_pos = [head[0][3], head[1][3], head[2][3]];
+                let sky_idx = (theme as usize).saturating_sub(1).min(gpu.sky_ps.len() - 1);
                 set_mvp(context, gpu, mul(vp, sky_place(head_pos)));
-                context.PSSetShader(&gpu.sky_ps, None);
+                context.VSSetShader(&gpu.sky_vs, None);
+                context.PSSetShader(&gpu.sky_ps[sky_idx], None);
+                context.OMSetDepthStencilState(&gpu.ui_depth, 0);
                 set_params(context, gpu, [theme as f32, time_s, 0.0, 0.0]);
                 bind_geometry(context, &gpu.sky_vb, &gpu.sky_ib, stride);
                 context.DrawIndexed(gpu.sky_index_count, 0, 0);
+                context.VSSetShader(&gpu.vs, None);
+                context.OMSetDepthStencilState(&gpu.depth_state, 0);
             }
             context.PSSetShader(&gpu.ps, None);
             let mut overwrote = false;
@@ -123,13 +131,16 @@ pub(super) fn draw_and_submit(
                 context.PSSetShaderResources(0, Some(&[Some(tex.view.clone())]));
                 bind_geometry(context, &gpu.panel_vb, &gpu.panel_ib, stride);
                 context.DrawIndexed(gpu.panel_index_count, 0, 0);
-                if extra_bar_hot(extra, hands) {
-                    if let Some(tools) = gpu.tools_srv.clone() {
-                        let quad = crate::scene_panel::tools_quad(mh, extra.pose.distance);
-                        write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&quad) as u32, pod_bytes(&quad))?;
-                        set_params(context, gpu, [0.0, 0.0, 0.0, 0.0]);
-                        draw_ui_quad(context, gpu, &tools, stride)?;
-                    }
+                let extra_tools = if extra_bar_hot(extra, hands) {
+                    gpu.tools_srv.clone()
+                } else {
+                    gpu.tools_hint_srv.clone()
+                };
+                if let Some(tools) = extra_tools {
+                    let quad = crate::scene_panel::tools_quad(mh, extra.pose.distance);
+                    write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&quad) as u32, pod_bytes(&quad))?;
+                    set_params(context, gpu, [0.0, 0.0, 0.0, 0.0]);
+                    draw_ui_quad(context, gpu, &tools, stride)?;
                 }
             }
             if overwrote {
@@ -147,13 +158,27 @@ pub(super) fn draw_and_submit(
             if let Some(keyboard) = keyboard.as_ref() {
                 draw_keyboard(context, gpu, vp, stride, keyboard)?;
             }
-            if view.show_bar {
-                if let Some(bar_view) = gpu.bar_srv.clone() {
-                    let quad = crate::scene_panel::bar_quad(panel_h, distance_m);
-                    write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&quad) as u32, pod_bytes(&quad))?;
-                    set_mvp(context, gpu, mul(vp, model));
-                    set_params(context, gpu, [0.0, 0.0, 0.0, 0.0]);
-                    draw_ui_quad(context, gpu, &bar_view, stride)?;
+            {
+                let quad = crate::scene_panel::bar_quad(panel_h, distance_m);
+                let mut wrote_bar = false;
+                if bar_fade < 0.98 {
+                    if let Some(hint) = gpu.bar_hint_srv.clone() {
+                        write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&quad) as u32, pod_bytes(&quad))?;
+                        wrote_bar = true;
+                        set_mvp(context, gpu, mul(vp, model));
+                        set_params(context, gpu, [(1.0 - bar_fade).clamp(0.01, 1.0), 0.0, 0.0, 0.0]);
+                        draw_ui_quad(context, gpu, &hint, stride)?;
+                    }
+                }
+                if bar_fade > 0.02 {
+                    if let Some(bar_view) = gpu.bar_srv.clone() {
+                        if !wrote_bar {
+                            write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&quad) as u32, pod_bytes(&quad))?;
+                            set_mvp(context, gpu, mul(vp, model));
+                        }
+                        set_params(context, gpu, [bar_fade.clamp(0.01, 1.0), 0.0, 0.0, 0.0]);
+                        draw_ui_quad(context, gpu, &bar_view, stride)?;
+                    }
                 }
             }
             if show_menu {
@@ -182,13 +207,27 @@ pub(super) fn draw_and_submit(
                     draw_ui_quad(context, gpu, &stats, stride)?;
                 }
             }
-            if view.show_icons {
-                if let Some(tools) = gpu.tools_srv.clone() {
-                    let quad = crate::scene_panel::tools_quad(panel_h, distance_m);
-                    write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&quad) as u32, pod_bytes(&quad))?;
-                    set_mvp(context, gpu, mul(vp, model));
-                    set_params(context, gpu, [0.0, 0.0, 0.0, 0.0]);
-                    draw_ui_quad(context, gpu, &tools, stride)?;
+            if !keyboard_open {
+                let quad = crate::scene_panel::tools_quad(panel_h, distance_m);
+                let mut wrote_tools = false;
+                if icon_fade < 0.98 {
+                    if let Some(hint) = gpu.tools_hint_srv.clone() {
+                        write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&quad) as u32, pod_bytes(&quad))?;
+                        wrote_tools = true;
+                        set_mvp(context, gpu, mul(vp, model));
+                        set_params(context, gpu, [(1.0 - icon_fade).clamp(0.01, 1.0), 0.0, 0.0, 0.0]);
+                        draw_ui_quad(context, gpu, &hint, stride)?;
+                    }
+                }
+                if icon_fade > 0.02 {
+                    if let Some(tools) = gpu.tools_srv.clone() {
+                        if !wrote_tools {
+                            write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&quad) as u32, pod_bytes(&quad))?;
+                            set_mvp(context, gpu, mul(vp, model));
+                        }
+                        set_params(context, gpu, [icon_fade.clamp(0.01, 1.0), 0.0, 0.0, 0.0]);
+                        draw_ui_quad(context, gpu, &tools, stride)?;
+                    }
                 }
             }
             context.PSSetShader(&gpu.flat_ps, None);
@@ -201,10 +240,14 @@ pub(super) fn draw_and_submit(
                 context.DrawIndexed(mesh.count, 0, 0);
             }
             set_mvp(context, gpu, vp);
-            set_params(context, gpu, [0.22, 0.78, 1.0, 1.0]);
+            context.OMSetBlendState(&gpu.blend, None, 0xffff_ffff);
+            context.OMSetDepthStencilState(&gpu.ui_depth, 0);
+            // Brand light purple #D0BCFF [0.816, 0.737, 1.0] at sleek 58% translucency.
+            set_params(context, gpu, [0.816, 0.737, 1.0, 0.58]);
             for (slot, hand) in hands.iter().enumerate() {
                 let Some(hand) = hand else { continue };
                 let Some(end) = view.laser_to[slot] else { continue };
+                context.PSSetShader(&gpu.beam_ps, None);
                 let start = add3(hand.origin, scale3(unit3(hand.dir).unwrap_or([0.0, 0.0, -1.0]), 0.02));
                 let ribbon = laser_ribbon(start, end, eye_pos);
                 write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&ribbon) as u32, pod_bytes(&ribbon))?;
@@ -215,8 +258,10 @@ pub(super) fn draw_and_submit(
                 write_dynamic(context, &gpu.quad_vb, std::mem::size_of_val(&dot) as u32, pod_bytes(&dot))?;
                 bind_geometry(context, &gpu.quad_vb, &gpu.menu_ib, stride);
                 context.DrawIndexed(gpu.menu_index_count, 0, 0);
-                context.PSSetShader(&gpu.flat_ps, None);
             }
+            context.OMSetBlendState(None, None, 0xffff_ffff);
+            context.OMSetDepthStencilState(&gpu.depth_state, 0);
+            context.PSSetShader(&gpu.flat_ps, None);
         }
         context.OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
         context.PSSetShaderResources(0, Some(&[None]));

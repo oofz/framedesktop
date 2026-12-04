@@ -1106,10 +1106,22 @@ impl UiModel {
         }
     }
 
+    /// Toggle the settings panel (single B / Menu press, matching SteamVR mode).
+    pub fn toggle_settings(&mut self) -> bool {
+        if self.settings_open {
+            self.close_settings();
+            false
+        } else {
+            self.open_settings();
+            true
+        }
+    }
+
     /// Closes the settings panel (selection moves to the first bar item).
     pub fn close_settings(&mut self) {
         if self.settings_open {
             self.settings_open = false;
+            self.menu_visible = false;
             self.selected = MenuItem::Settings.index();
         }
     }
@@ -1379,6 +1391,18 @@ mod tests {
         assert!(!model.toggle_menu());
         assert!(!model.bar_visible());
         assert!(!model.settings_open, "hiding the bar closes its settings");
+    }
+
+    #[test]
+    fn toggle_settings_opens_and_closes_settings_and_bar() {
+        let mut model = UiModel::new();
+        assert!(!model.settings_open);
+        assert!(model.toggle_settings());
+        assert!(model.settings_open);
+        assert!(model.bar_visible());
+        assert!(!model.toggle_settings());
+        assert!(!model.settings_open);
+        assert!(!model.bar_visible());
     }
 
     #[test]

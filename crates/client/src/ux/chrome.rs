@@ -66,6 +66,10 @@ impl ToolIcons {
     }
 }
 
+pub fn render_bar_hint(p: &mut Painter, alpha: f32) {
+    super::barstrip::render_hint(p, alpha);
+}
+
 pub fn render_tools(p: &mut Painter, tools: ToolIcons) {
     super::toolstrip::render(
         p,
@@ -75,6 +79,10 @@ pub fn render_tools(p: &mut Painter, tools: ToolIcons) {
             pressed: tools.pressed,
         },
     );
+}
+
+pub fn render_tools_hint(p: &mut Painter, alpha: f32) {
+    super::toolstrip::render_hint(p, alpha);
 }
 
 fn glyph(tool: LayoutTool) -> ToolGlyph {

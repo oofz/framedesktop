@@ -23,6 +23,8 @@ framedesktop-protocol = { path = "../protocol" }
 getrandom = "0.2"
 openvr_sys = "2.1.4"
 png = "0.17"
+russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa"] }
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

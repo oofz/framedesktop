@@ -11,11 +11,13 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 
+pub mod click;
 pub mod handshake;
 pub mod nonce;
 pub mod rate;
 pub mod rng_health;
 pub mod screen;
+pub mod scroll;
 pub mod spake2;
 pub mod x25519;
 

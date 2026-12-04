@@ -1115,6 +1115,14 @@ fn handle_control(text: &str, shared: &Arc<Shared>) {
             let on = control_get(text, "on").is_some_and(|v| v == "1" || v == "true");
             shared.show_stats_req.store(if on { 2 } else { 1 }, Ordering::Relaxed);
         }
+        Some("vr_ack") => {
+            let accepted = control_get(text, "accepted") == Some("1");
+            let failed = control_get(text, "reason") == Some("launch_failed");
+            if !accepted && failed && shared.steamvr_active.swap(false, Ordering::Relaxed) {
+                shared.want_local_keyframe.store(true, Ordering::Relaxed);
+                crate::devlog::action("steamvr launch failed, desktop resumed");
+            }
+        }
         Some("vr_state") => {
             if let Some(state) = control_get(text, "state") {
                 *shared.vr_state.lock().unwrap() = state.to_string();
@@ -1471,5 +1479,21 @@ mod tests {
         let round_trip_ms = 10;
         assert!(nack_ready(15, 10, false));
         assert!(15 + round_trip_ms < crate::frameseq::REORDER_WINDOW_MS as u128);
+    }
+
+    #[test]
+    fn vr_ack_only_clears_steamvr_active_on_launch_failure() {
+        let shared = Arc::new(Shared::new());
+        shared.steamvr_active.store(true, Ordering::Relaxed);
+        handle_control("cmd=vr_ack;launch_id=1;accepted=1", &shared);
+        assert!(shared.steamvr_active.load(Ordering::Relaxed));
+        assert!(!shared.want_local_keyframe.load(Ordering::Relaxed));
+
+        handle_control("cmd=vr_ack;launch_id=2;accepted=0;reason=busy", &shared);
+        assert!(shared.steamvr_active.load(Ordering::Relaxed), "duplicate click must not cancel active launch");
+
+        handle_control("cmd=vr_ack;launch_id=3;accepted=0;reason=launch_failed", &shared);
+        assert!(!shared.steamvr_active.load(Ordering::Relaxed), "failed launch resumes standalone desktop");
+        assert!(shared.want_local_keyframe.load(Ordering::Relaxed));
     }
 }

@@ -106,7 +106,7 @@ pub fn spawn_vr_monitor(hub: Arc<ControlHub>) {
         .spawn(move || {
             let mut last = crate::vr::VrState::Desktop;
             loop {
-                let running = crate::hostsys::process_running("vrserver.exe");
+                let running = crate::hostsys::steamvr_session_live();
                 let state = {
                     let mut machine = hub.vr.lock().unwrap();
                     machine.tick(running, Instant::now());
@@ -408,23 +408,44 @@ fn handle_sealed(mut stream: TcpStream, hub: Arc<ControlHub>) {
                     let mut machine = hub.vr.lock().unwrap();
                     machine.request_launch(launch_id, Instant::now())
                 };
-                if accepted {
-                    if !crate::hostsys::launch_steamvr() {
+                let mut launched = false;
+                let reason = if accepted {
+                    if crate::hostsys::launch_steamvr() {
+                        launched = true;
+                        ""
+                    } else {
                         hub.vr.lock().unwrap().on_launch_failed();
+                        ";reason=launch_failed"
                     }
-                }
+                } else {
+                    ";reason=busy"
+                };
                 let _ = write_control(
                     &mut stream,
                     &send_key,
                     DIR_HOST,
                     &mut send_seq,
-                    &format!("cmd=vr_ack;launch_id={launch_id};accepted={}", u8::from(accepted)),
+                    &format!("cmd=vr_ack;launch_id={launch_id};accepted={}{reason}", u8::from(launched)),
                 );
+                if launched {
+                    crate::devlog::action("steamvr requested from headset, switching host to scene");
+                    crate::state::request_scene();
+                    crate::signal_window_shutdown();
+                }
             }
             Some("vr_yield") => {
                 hub.vr.lock().unwrap().on_yield(Instant::now());
                 crate::state::STEAMVR_ACTIVE.store(true, Ordering::Relaxed);
-                crate::devlog::action("client yielded for PC VR");
+                if crate::state::scene_on_vr_yield(crate::state::scene_resume_armed()) {
+                    if !crate::hostsys::steamvr_session_live() {
+                        let _ = crate::hostsys::launch_steamvr();
+                    }
+                    crate::devlog::action("client returned to SteamVR, switching host to scene");
+                    crate::state::request_scene();
+                    crate::signal_window_shutdown();
+                } else {
+                    crate::devlog::action("client yielded for PC VR game");
+                }
             }
             Some("leave_steamvr") => {
                 let accepted = hub.vr.lock().unwrap().request_return(Instant::now());

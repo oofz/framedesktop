@@ -97,9 +97,16 @@ pub fn render(frame: &UiFrame) -> Vec<u8> {
     let mut px = blank(pal);
     let mut canvas = Canvas::new(&mut px, UI_W as usize, UI_H as usize);
     let scale = m3::PX_PER_DP;
-    if frame.icon_alpha > VISIBLE && frame.keyboard.is_none() {
-        chrome::render_tools(&mut Painter::with_palette(&mut canvas, atlas::tools(), scale, pal), frame.tools);
-        fade(&mut canvas, atlas::tools(), frame.icon_alpha);
+    if frame.keyboard.is_none() {
+        if frame.icon_alpha > VISIBLE {
+            chrome::render_tools(&mut Painter::with_palette(&mut canvas, atlas::tools(), scale, pal), frame.tools);
+            fade(&mut canvas, atlas::tools(), frame.icon_alpha);
+            if frame.icon_alpha < 0.98 {
+                chrome::render_tools_hint(&mut Painter::with_palette(&mut canvas, atlas::tools(), scale, pal), 1.0 - frame.icon_alpha);
+            }
+        } else {
+            chrome::render_tools_hint(&mut Painter::with_palette(&mut canvas, atlas::tools(), scale, pal), 1.0);
+        }
     }
     if let Some(view) = &frame.keyboard {
         keyboard::render(&mut Painter::with_palette(&mut canvas, atlas::keyboard(), scale, pal), view);
@@ -115,6 +122,11 @@ pub fn render(frame: &UiFrame) -> Vec<u8> {
     if frame.bar_alpha > VISIBLE {
         chrome::render_bar(&mut Painter::with_palette(&mut canvas, atlas::bar(), scale, pal), frame.model, frame.settings, frame.vr_label);
         fade(&mut canvas, atlas::bar(), frame.bar_alpha);
+        if frame.bar_alpha < 0.98 {
+            chrome::render_bar_hint(&mut Painter::with_palette(&mut canvas, atlas::bar(), scale, pal), 1.0 - frame.bar_alpha);
+        }
+    } else {
+        chrome::render_bar_hint(&mut Painter::with_palette(&mut canvas, atlas::bar(), scale, pal), 1.0);
     }
     px
 }
@@ -123,7 +135,7 @@ pub fn render(frame: &UiFrame) -> Vec<u8> {
 pub fn picker_stamp(view: &PickerView) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (view.names, view.selected, view.phase, view.digits, view.digit, view.status, view.light_mode).hash(&mut h);
+    (view.names, view.selected, view.phase, view.digits, view.hover, view.pressed, view.status, view.light_mode).hash(&mut h);
     let spinning = view.phase != 1 && (view.phase != 0 || view.names.is_empty());
     if spinning {
         ((view.spin * 30.0) as u64).hash(&mut h);
@@ -368,8 +380,18 @@ mod tests {
         assert_ne!(a, faded.stamp());
     }
 
-    fn view<'a>(names: &'a [String], phase: u8, digits: &'a str, digit: u8, status: &'a str) -> PickerView<'a> {
-        PickerView { names, selected: names.len().saturating_sub(1), phase, digits, digit, status, spin: 0.3, light_mode: false }
+    fn view<'a>(names: &'a [String], phase: u8, digits: &'a str, status: &'a str) -> PickerView<'a> {
+        PickerView {
+            names,
+            selected: names.len().saturating_sub(1),
+            phase,
+            digits,
+            hover: [None; 2],
+            pressed: [None; 2],
+            status,
+            spin: 0.3,
+            light_mode: false,
+        }
     }
 
     #[test]
@@ -395,7 +417,7 @@ mod tests {
             assert!(!picker::status_is_error(calm), "{calm}");
         }
         let names = vec!["PC".to_string()];
-        let image = render_picker(&view(&names, 1, "", 0, "Code was not accepted"));
+        let image = render_picker(&view(&names, 1, "", "Code was not accepted"));
         let region = atlas::picker();
         let y0 = region.y + (136.0 * m3::PX_PER_DP) as i32;
         let y1 = region.y + (148.0 * m3::PX_PER_DP) as i32;
@@ -406,7 +428,7 @@ mod tests {
     #[test]
     fn pairing_code_outlines_only_the_digit_being_chosen() {
         let names = vec!["PC".to_string()];
-        let image = render_picker(&view(&names, 1, "12", 7, "Enter the code on the PC"));
+        let image = render_picker(&view(&names, 1, "12", "Enter the code on the PC"));
         let w = crate::ux::atlas::PICKER_DP.0;
         let ring = |index: usize| at(&image, atlas::picker(), picker::code_cell_x(index, w) + 20.0, picker::CELLS_TOP + 0.6);
         assert_eq!(ring(2), m3::PRIMARY);
@@ -418,11 +440,28 @@ mod tests {
     }
 
     #[test]
+    fn pairing_numpad_renders_keys_and_hover_outline() {
+        let names = vec!["PC".to_string()];
+        let hovered = picker::PickerTarget::Pad(picker::PadKey::Digit(5));
+        let rest_view = view(&names, 1, "12", "Enter the code on the PC");
+        let hover_view = PickerView { hover: [None, Some(hovered)], ..view(&names, 1, "12", "Enter the code on the PC") };
+        assert_ne!(picker_stamp(&rest_view), picker_stamp(&hover_view));
+        let image = render_picker(&hover_view);
+        let w = crate::ux::atlas::PICKER_DP.0;
+        // Key 5 (row 1, col 1) is outlined in primary when hovered.
+        let (kx, ky, kw, _) = picker::pad_key_rect(1, 1, w);
+        assert_eq!(at(&image, atlas::picker(), kx + kw * 0.5, ky + 0.6), m3::PRIMARY);
+        // Key 1 (row 0, col 0) is not hovered so has no primary border.
+        let (k1x, k1y, k1w, _) = picker::pad_key_rect(0, 0, w);
+        assert_ne!(at(&image, atlas::picker(), k1x + k1w * 0.5, k1y + 0.6), m3::PRIMARY);
+    }
+
+    #[test]
     fn picker_rows_fit_the_card_and_the_selected_pc_is_on_screen() {
         let names: Vec<String> = (0..5).map(|i| format!("PC {i}")).collect();
         let bottom = picker::LIST_TOP + picker::PICKER_ROWS as f32 * picker::ROW_DP + 44.0;
-        assert!(bottom <= crate::ux::atlas::PICKER_DP.1 - 8.0, "rows and hint run past the card");
-        let image = render_picker(&view(&names, 0, "", 0, "Select a PC"));
+        assert!(bottom <= picker::COMPACT_CARD_H - 8.0, "rows and hint run past the card");
+        let image = render_picker(&view(&names, 0, "", "Select a PC"));
         let last_row = picker::LIST_TOP + 2.0 * picker::ROW_DP + picker::ROW_DP * 0.5;
         assert_eq!(at(&image, atlas::picker(), 34.0, last_row), m3::PRIMARY_CONTAINER);
         assert_eq!(picker::first_visible(5, 4), 2);
@@ -435,9 +474,16 @@ mod tests {
         let image = render(&frame(&model, &settings));
         assert_eq!(image.len(), (UI_W * UI_H * 4) as usize);
         assert_eq!(at(&image, atlas::bar(), 240.0, 4.0), m3::SURFACE_CONTAINER_HIGH);
-        let hidden = render(&UiFrame { bar_alpha: 0.0, ..frame(&model, &settings) });
+        let hidden = render(&UiFrame { bar_alpha: 0.0, icon_alpha: 0.0, ..frame(&model, &settings) });
         let bar = atlas::bar();
+        let tools = atlas::tools();
+        // Outer bar region stays transparent at rest, while the centered
+        // reveal handle pill renders softly translucent for both top and bottom.
         assert_eq!(hidden[((bar.y + 10) as usize * UI_W as usize + bar.x as usize + 200) * 4 + 3], 0);
+        let bar_hint_a = hidden[((bar.y as f32 + 18.0 * m3::PX_PER_DP) as usize * UI_W as usize + (bar.x as f32 + 240.0 * m3::PX_PER_DP) as usize) * 4 + 3];
+        assert!(bar_hint_a > 40 && bar_hint_a < 190, "subtle translucent bar hint alpha={bar_hint_a}");
+        let tools_hint_a = hidden[((tools.y as f32 + (atlas::TOOLS_DP.1 - 18.0) * m3::PX_PER_DP) as usize * UI_W as usize + (tools.x as f32 + 220.0 * m3::PX_PER_DP) as usize) * 4 + 3];
+        assert!(tools_hint_a > 40 && tools_hint_a < 190, "subtle translucent tools hint alpha={tools_hint_a}");
         let _ = MenuItem::ALL;
     }
 
@@ -530,11 +576,11 @@ mod tests {
         let names = vec!["Gaming PC".to_string(), "Studio PC".to_string()];
         let picker = [atlas::picker()];
         let pick = |v: PickerView| crop(&render_picker(&v), &picker);
-        save("client-picker.png", pick(PickerView { selected: 0, ..view(&names, 0, "", 0, "Select a PC") }));
-        save("client-picker-empty.png", pick(view(&[], 0, "", 0, "Waiting for a PC")));
-        save("client-pairing.png", pick(view(&names, 1, "381", 4, "Enter the code on the PC")));
-        save("client-pairing-error.png", pick(view(&names, 1, "", 0, "Code was not accepted")));
-        save("client-autojoin.png", pick(view(&names, PICKER_AUTO_JOIN, "", 0, "Connecting to Gaming PC")));
+        save("client-picker.png", pick(PickerView { selected: 0, hover: [None, Some(picker::PickerTarget::Host(1))], ..view(&names, 0, "", "Select a PC") }));
+        save("client-picker-empty.png", pick(view(&[], 0, "", "Waiting for a PC")));
+        save("client-pairing.png", pick(PickerView { hover: [None, Some(picker::PickerTarget::Pad(picker::PadKey::Digit(5)))], ..view(&names, 1, "381", "Enter the code on the PC") }));
+        save("client-pairing-error.png", pick(view(&names, 1, "", "Code was not accepted")));
+        save("client-autojoin.png", pick(view(&names, PICKER_AUTO_JOIN, "", "Connecting to Gaming PC")));
         let (w, h) = (688usize, 288usize);
         for (name, fault) in [("client-no-video.png", crate::decodefault::DECODER_OK), ("client-decoder-error.png", crate::decodefault::DECODER_NO_MEMORY)] {
             let image = crate::ux::notice::render(w, h, crate::decodefault::fault_lines(fault));

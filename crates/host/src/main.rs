@@ -80,9 +80,6 @@ struct App {
 }
 
 fn main() {
-    if headsetinstall::serve_askpass() {
-        return;
-    }
     if let Err(err) = run() {
         devlog::error(format!("Frame Desktop host failed: {err:#}"));
         hostui::fail_box(&format!("Frame Desktop could not start.\n\n{err:#}"));
@@ -92,12 +89,19 @@ fn main() {
 
 fn run() -> Result<()> {
     hostsys::set_dpi_awareness();
+    #[cfg(feature = "dev")]
     if devlog::requested() {
         let path = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("FrameDesktop.log")))
             .unwrap_or_else(|| std::path::PathBuf::from("FrameDesktop.log"));
         devlog::init(&path);
+    } else if devlog::debug_requested() {
+        devlog::init(&devlog::debug_log_path());
+    }
+    #[cfg(not(feature = "dev"))]
+    if devlog::debug_requested() {
+        devlog::init(&devlog::debug_log_path());
     }
     hostsys::restore_profile_font_smoothing();
     // A panic on the capture or net thread was invisible before. Log it with the
@@ -595,8 +599,12 @@ fn relaunch(scene: bool) -> std::io::Result<()> {
     if auto_return {
         cmd.arg("--scene-return");
     }
+    #[cfg(feature = "dev")]
     if devlog::requested() {
         cmd.arg("--dev");
+    }
+    if devlog::debug_requested() {
+        cmd.arg("-debug");
     }
     cmd.spawn()?;
     let note = if yield_resume {
@@ -1135,7 +1143,7 @@ fn should_close_window(stop: &AtomicBool, exit_code: u8) -> bool {
     stop.load(Ordering::Relaxed) || next_process(exit_code) != NextProcess::Stay
 }
 
-fn signal_window_shutdown() {
+pub(crate) fn signal_window_shutdown() {
     let raw = UI_HWND.load(Ordering::SeqCst);
     if raw != 0 {
         let hwnd = HWND(raw as *mut core::ffi::c_void);
@@ -1353,6 +1361,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 request_mode_switch(hwnd, id == hostui::ID_MODE_SCENE as usize);
                 return LRESULT(0);
             }
+            if notify == BN_CLICKED as usize && id == hostui::ID_HEADSET_APP as usize {
+                if let Some(state) = user_state(hwnd) {
+                    hostui::open_headset_app(hwnd, &state.hub);
+                }
+                return LRESULT(0);
+            }
             if hostui::handles(id) {
                 if let Some(state) = user_state(hwnd) {
                     hostui::on_command(hwnd, id, notify, &state.hub);
@@ -1377,8 +1391,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             let mut machine = state.hub.vr.lock().unwrap();
                             machine.request_launch(0, Instant::now())
                         };
-                        if accepted && !hostsys::launch_steamvr() {
-                            state.hub.vr.lock().unwrap().on_launch_failed();
+                        let launched = if accepted {
+                            if hostsys::launch_steamvr() {
+                                true
+                            } else {
+                                state.hub.vr.lock().unwrap().on_launch_failed();
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if launched || hostsys::steamvr_session_live() {
+                            request_mode_switch(hwnd, true);
                         }
                     }
                 }

@@ -294,6 +294,9 @@ pub static SCENE_RESUME: AtomicBool = AtomicBool::new(false);
 pub static SCENE_RETURN_LAUNCH: AtomicBool = AtomicBool::new(false);
 /// The next `--scene` relaunch is that return, so it carries the private guard.
 pub static AUTO_SCENE_RETURN: AtomicBool = AtomicBool::new(false);
+/// The user chose Exit SteamVR from the scene bar; ask vrmonitor to quit after
+/// `VR_ShutdownInternal()` finishes.
+static LEAVE_STEAMVR: AtomicBool = AtomicBool::new(false);
 
 /// Record that SteamVR went away, unless the user already chose quit or a mode.
 pub fn note_steamvr_closed() {
@@ -319,6 +322,29 @@ pub fn clear_scene_resume() {
 pub fn request_standalone() {
     clear_scene_resume();
     let _ = APP_EXIT.compare_exchange(EXIT_NONE, EXIT_TO_STREAM, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// Leave the standalone host and relaunch this process with `--scene`.
+pub fn request_scene() {
+    clear_scene_resume();
+    clear_auto_scene_return();
+    let _ = APP_EXIT.compare_exchange(EXIT_NONE, EXIT_TO_SCENE, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// Ask the scene exit path to close SteamVR cleanly after disconnecting from OpenVR.
+pub fn request_leave_steamvr() {
+    LEAVE_STEAMVR.store(true, Ordering::SeqCst);
+}
+
+pub fn take_leave_steamvr() -> bool {
+    LEAVE_STEAMVR.swap(false, Ordering::SeqCst)
+}
+
+/// Whether a client `vr_yield` should swap the standalone host into `--scene`.
+/// When `scene_resume` is armed, a VR game already owns the scene and the
+/// return watcher will reclaim it once that game leaves.
+pub fn scene_on_vr_yield(scene_resume: bool) -> bool {
+    !scene_resume
 }
 
 pub fn scene_resume_armed() -> bool {
@@ -538,5 +564,30 @@ mod tests {
         assert_eq!(recovery_notice(16, None), "cmd=recovery;mode=wave;frames=16");
         assert_eq!(recovery_notice(16, Some(40)), "cmd=recovery;mode=wave;frames=16;frame=40");
         assert_eq!(recovery_notice(0, Some(9)), "cmd=recovery;mode=invalidate;frame=9");
+    }
+
+    #[test]
+    fn standalone_and_steamvr_transition_requests_update_exit_state() {
+        assert!(scene_on_vr_yield(false), "returning to idle SteamVR switches host to scene");
+        assert!(!scene_on_vr_yield(true), "returning to a running VR game must not take its scene");
+
+        APP_EXIT.store(EXIT_NONE, Ordering::SeqCst);
+        arm_scene_resume();
+        arm_auto_scene_return();
+        request_scene();
+        assert_eq!(APP_EXIT.load(Ordering::SeqCst), EXIT_TO_SCENE);
+        assert!(!scene_resume_armed());
+        assert!(!auto_scene_return());
+        request_standalone();
+        assert_eq!(APP_EXIT.load(Ordering::SeqCst), EXIT_TO_SCENE, "an existing mode choice wins");
+
+        APP_EXIT.store(EXIT_NONE, Ordering::SeqCst);
+        request_standalone();
+        assert_eq!(APP_EXIT.load(Ordering::SeqCst), EXIT_TO_STREAM);
+
+        request_leave_steamvr();
+        assert!(take_leave_steamvr());
+        assert!(!take_leave_steamvr());
+        APP_EXIT.store(EXIT_NONE, Ordering::SeqCst);
     }
 }

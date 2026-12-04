@@ -433,16 +433,18 @@ fn run() -> anyhow::Result<()> {
     let mut pick_phase = if auto_join.active() { uipanel::PICKER_AUTO_JOIN } else { 0u8 };
     let mut pick_index = 0usize;
     let mut pick_digits = String::new();
-    let mut pick_digit = 0u8;
     let mut pick_status = if auto_join.active() { autojoin::status(&auto_join_ip) } else { String::from("Select a PC") };
     let mut picker_logged = String::new();
     let mut prev_pick_stick = 0.0f32;
-    let mut prev_pick_trigger = false;
+    let mut prev_pick_triggers = [false; 2];
+    let mut picker_input = ux::picker::PickerInput::default();
     let (pair_tx, pair_rx) = channel::<(String, String, Option<[u8; 32]>)>();
     let mut prev_settings_open = false;
     let mut settings_opened_at: Option<Instant> = None;
     let mut prev_stick_click = [false; 2];
     let mut current_yaw = 0.0f32;
+    let mut head_pos = Vec3::new(0.0, 1.6, 0.0);
+    let mut desk_aim = grab::DesktopAim::new();
     let mut last_ui_render = Instant::now() - Duration::from_secs(1);
     let mut ui_dirty = true;
     let mut ui_stamp: Option<u64> = None;
@@ -467,6 +469,7 @@ fn run() -> anyhow::Result<()> {
     let mut cylinder_failures = 0u32;
     let mut bar_fade = 0.0f32;
     let mut icon_fade = 0.0f32;
+    let mut desk_scroll_accum = 0.0f32;
     let mut last_chrome = Instant::now();
     let mut prev_uploaded = 0u64;
     let mut prev_submitted = 0u64;
@@ -591,6 +594,14 @@ fn run() -> anyhow::Result<()> {
             let q = Quat { x: o.x, y: o.y, z: o.z, w: o.w };
             let fwd = q.rotate(Vec3::new(0.0, 0.0, -1.0));
             current_yaw = (-fwd.x).atan2(-fwd.z);
+            head_pos = if views.len() >= 2 {
+                let a = views[0].pose.position;
+                let b = views[1].pose.position;
+                Vec3::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5)
+            } else {
+                let p = view.pose.position;
+                Vec3::new(p.x, p.y, p.z)
+            };
         }
         session.sync_actions(&[(&actions.set).into()]).ok();
         let hands = [
@@ -599,7 +610,7 @@ fn run() -> anyhow::Result<()> {
         ];
         let steamvr_active = shared.steamvr_active.load(Ordering::Relaxed);
         controls.set_tool_busy(layout_hold.is_some());
-        let output = controls.update([&hands[0], &hands[1]], dt, desk_w, desk_h);
+        let _ = controls.update([&hands[0], &hands[1]], dt, desk_w, desk_h);
         // View edge: recenter in front of the current head yaw (H2).
         let view_now = hands.iter().any(|hand| hand.view);
         if view_now && !prev_view_main {
@@ -660,11 +671,10 @@ fn run() -> anyhow::Result<()> {
         let mut icon_hit_now: Option<ui::LayoutTool> = None;
         let mut near_bar = false;
         let mut near_icons = false;
-        let mut desk_hit: Option<grab::Hit> = None;
+        let mut desk_sample: Option<grab::DesktopAimSample> = None;
         let mut aim_point: Option<Vec3> = None;
         let mut aim_origin = Vec3::new(0.0, 0.0, 0.0);
         let mut aim_dir = Vec3::new(0.0, 0.0, -1.0);
-        let mut aim_orientation = Quat::IDENTITY;
         let mut aim_hand = 1usize;
         if !steamvr_active {
             for index in [1usize, 0usize] {
@@ -672,8 +682,6 @@ fn run() -> anyhow::Result<()> {
                 if !hand.active {
                     continue;
                 }
-                // Raw aim direction, no smoothing: the filtered ray lagged
-                // ~170 ms behind the controller and the dot visibly swam.
                 let dir = hand.dir;
                 let local = grab::plane_local(&chrome, hand.origin, dir);
                 let (lx, ly) = local.map(|(lx, ly, _)| (lx, ly)).unwrap_or((f32::NAN, f32::NAN));
@@ -695,7 +703,6 @@ fn run() -> anyhow::Result<()> {
                         aim_hand = index;
                         aim_origin = hand.origin;
                         aim_dir = dir;
-                        aim_orientation = hand.orientation;
                         aim_point = Some(chrome_point(0.02));
                         break;
                     }
@@ -705,7 +712,6 @@ fn run() -> anyhow::Result<()> {
                     aim_hand = index;
                     aim_origin = hand.origin;
                     aim_dir = dir;
-                    aim_orientation = hand.orientation;
                     aim_point = Some(ux::kbplace::point(plane, kx, ky, 0.01));
                     break;
                 }
@@ -715,7 +721,6 @@ fn run() -> anyhow::Result<()> {
                     aim_hand = index;
                     aim_origin = hand.origin;
                     aim_dir = dir;
-                    aim_orientation = hand.orientation;
                     aim_point = Some(chrome_point(0.01));
                     break;
                 }
@@ -723,24 +728,38 @@ fn run() -> anyhow::Result<()> {
                 if kb_input.capturing(index) {
                     continue;
                 }
-                if let Some(hit) = grab::ray_hit(&controls.screen, hand.origin, dir) {
-                    desk_hit = Some(hit);
-                    aim_hand = index;
-                    aim_origin = hand.origin;
-                    aim_dir = dir;
-                    aim_orientation = hand.orientation;
-                    aim_point = Some(hand.origin.add(dir.scale(hit.distance)));
-                    break;
+                if layout_hold.is_none() && sheet_drag.is_none() && !picking {
+                    if let Some(sample) = desk_aim.step(
+                        index,
+                        &controls.screen,
+                        hand.origin,
+                        dir,
+                        hand.trigger,
+                        dt,
+                        desk_w,
+                        desk_h,
+                    ) {
+                        desk_sample = Some(sample);
+                        aim_hand = index;
+                        aim_origin = hand.origin;
+                        let to_hit = sample.world_point.sub(hand.origin);
+                        let dist = (to_hit.x * to_hit.x + to_hit.y * to_hit.y + to_hit.z * to_hit.z).sqrt();
+                        aim_dir = if dist > 1e-4 { to_hit.scale(1.0 / dist) } else { dir };
+                        aim_point = Some(sample.world_point);
+                        break;
+                    }
                 }
                 if (near_bar || near_icons) && local.is_some() {
                     aim_hand = index;
                     aim_origin = hand.origin;
                     aim_dir = dir;
-                    aim_orientation = hand.orientation;
                     aim_point = Some(chrome_point(0.02));
                     break;
                 }
             }
+        }
+        if desk_sample.is_none() {
+            desk_aim.clear();
         }
         if let Some(hold) = layout_hold {
             if !hands[hold.hand].trigger || !hands[hold.hand].active {
@@ -756,12 +775,12 @@ fn run() -> anyhow::Result<()> {
         // A captured tool or slider ignores whatever the laser is over now:
         // the drag stays on the control the trigger went down on, and the
         // menu holds its own pose while the screen moves.
+        let mut scrolled_desktop = false;
         if let Some(hold) = layout_hold {
             let hand = hands[hold.hand];
             hold.step(&mut controls, hand.origin, hand.dir);
             aim_origin = hand.origin;
             aim_dir = hand.dir;
-            aim_orientation = hand.orientation;
             if let Some((lx, ly, _)) = grab::plane_local(&chrome, hand.origin, hand.dir) {
                 let (right, up, normal) = chrome.basis();
                 aim_point = Some(chrome.center.add(right.scale(lx)).add(up.scale(ly)).add(normal.scale(0.02)));
@@ -770,7 +789,6 @@ fn run() -> anyhow::Result<()> {
             let hand = hands[hand_index];
             aim_origin = hand.origin;
             aim_dir = hand.dir;
-            aim_orientation = hand.orientation;
             if let Some((lx, ly, _)) = grab::plane_local(&chrome, hand.origin, hand.dir) {
                 let rect = ui::settings_rect(chrome.width, chrome.height(), ui_sizes);
                 let frac = ((lx - rect.min_x) / rect.width().max(0.001)).clamp(0.0, 1.0);
@@ -871,8 +889,8 @@ fn run() -> anyhow::Result<()> {
                     ui_dirty = true;
                 }
                 if !args.pattern() && !steamvr_active && !picking {
-                    if let Some(hit) = desk_hit {
-                        let (x, y) = grab::hit_pixel(&hit, &controls.screen, desk_w, desk_h);
+                    if let Some(sample) = desk_sample {
+                        let (x, y) = sample.pixel;
                         let mut buttons = 0u8;
                         if hand_aim.trigger {
                             buttons |= BUTTON_LEFT;
@@ -883,18 +901,38 @@ fn run() -> anyhow::Result<()> {
                         if hand_aim.stick_click {
                             buttons |= BUTTON_MIDDLE;
                         }
+                        let other_hand = hands[1 - aim_hand];
+                        let stick_y = framedesktop_protocol::scroll::pick_stick_y(
+                            hand_aim.active.then_some(hand_aim.stick_y),
+                            other_hand.active.then_some(other_hand.stick_y),
+                        );
+                        let allow_scroll = !ui.settings_open
+                            && !keyboard_open
+                            && !controls.screen_moving()
+                            && !hands[0].grip
+                            && !hands[1].grip;
+                        let wheel_v = framedesktop_protocol::scroll::step(
+                            &mut desk_scroll_accum,
+                            stick_y,
+                            dt,
+                            allow_scroll,
+                        );
+                        scrolled_desktop = true;
                         let input = InputState {
                             x,
                             y,
                             buttons,
-                            wheel_v: output.wheel,
-                            wheel_h: output.wheel_h,
+                            wheel_v,
+                            wheel_h: 0,
                             keys: Vec::new(),
                         };
                         let _ = input_tx.send(Out::Input(input));
                     }
                 }
             }
+        }
+        if !scrolled_desktop {
+            desk_scroll_accum = 0.0;
         }
         if keyboard_open {
             let targets = [kb_hits[0].map(|hit| hit.0), kb_hits[1].map(|hit| hit.0)];
@@ -950,6 +988,7 @@ fn run() -> anyhow::Result<()> {
                 devlog::action("pc gone, back at the PC list");
             }
         }
+        let mut picker_hits: [Option<ux::picker::PickerRayHit>; 2] = [None; 2];
         if picking {
             if let Ok((addr, id, secret)) = pair_rx.try_recv() {
                 match secret {
@@ -958,6 +997,7 @@ fn run() -> anyhow::Result<()> {
                             resume = Some((addr.clone(), secret));
                             input_tx = clientnet::spawn_stream(Some(addr), secret, shared.clone(), stop.clone());
                             picking = false;
+                            picker_input.reset();
                             devlog::action("paired, stream starting");
                         }
                         Err(err) => {
@@ -970,7 +1010,6 @@ fn run() -> anyhow::Result<()> {
                         pick_status = "Code was not accepted".into();
                         pick_phase = 1;
                         pick_digits.clear();
-                        pick_digit = 0;
                     }
                 }
             }
@@ -993,8 +1032,25 @@ fn run() -> anyhow::Result<()> {
             let stick_up = stick > 0.6 && prev_pick_stick <= 0.6;
             let stick_down = stick < -0.6 && prev_pick_stick >= -0.6;
             prev_pick_stick = stick;
-            let trigger_edge = hands[1].trigger && !prev_pick_trigger;
-            prev_pick_trigger = hands[1].trigger;
+            let triggers = [hands[0].trigger, hands[1].trigger];
+            let was_triggers = prev_pick_triggers;
+            prev_pick_triggers = triggers;
+            let plane = ux::picker::plane(&controls.screen);
+            for (h, hand) in hands.iter().enumerate() {
+                if hand.active {
+                    picker_hits[h] = ux::picker::ray_hit(&plane, pick_phase, hosts.len(), pick_index, hand.origin, hand.dir);
+                }
+            }
+            let targets = [
+                picker_hits[0].and_then(|hit| hit.target),
+                picker_hits[1].and_then(|hit| hit.target),
+            ];
+            for h in 0..2 {
+                if targets[h].is_some() && targets[h] != picker_input.hover[h] {
+                    actions.tick(&session, h);
+                }
+            }
+            let events = picker_input.update(targets, triggers, was_triggers);
             if auto_join.active() {
                 let found = stored
                     .as_ref()
@@ -1014,6 +1070,7 @@ fn run() -> anyhow::Result<()> {
                     autojoin::Step::Done => {
                         picking = false;
                         pick_phase = 0;
+                        picker_input.reset();
                         devlog::action(format!("auto-join done answered={answered}"));
                     }
                     autojoin::Step::GiveUp => {
@@ -1026,58 +1083,87 @@ fn run() -> anyhow::Result<()> {
                 let rejoining = resume.as_ref().and_then(|saved| listed_host(saved, &hosts)).filter(|_| last_restart.elapsed() >= Duration::from_secs(2));
                 if let Some((addr, secret)) = rejoining {
                     last_restart = Instant::now();
+                    if session_state == xr::SessionState::FOCUSED && shared.steamvr_active.swap(false, Ordering::Relaxed) {
+                        shared.want_local_keyframe.store(true, Ordering::Relaxed);
+                        devlog::action("pc returned while focused, desktop resume requested");
+                    }
                     devlog::action(format!("pc returned, stream restarting {addr}"));
                     input_tx = clientnet::spawn_stream(Some(addr), secret, shared.clone(), stop.clone());
                     picking = false;
+                    picker_input.reset();
                 } else {
-                pick_status = if hosts.is_empty() { "Waiting for a PC".into() } else { "Select a PC".into() };
-                if stick_up {
-                    pick_index = pick_index.saturating_sub(1);
-                }
-                if stick_down && !hosts.is_empty() {
-                    pick_index = (pick_index + 1).min(hosts.len() - 1);
-                }
-                if trigger_edge {
-                    if let Some(sight) = hosts.get(pick_index) {
-                        devlog::action(format!("picker select {} {}", sight.name, sight.addr));
-                        if let Some(saved) = stored.as_ref().filter(|saved| pair::same_host(saved, &sight.id, &sight.addr)) {
-                            let secret = saved.secret;
-                            let addr = sight.addr.clone();
-                            resume = Some((addr.clone(), secret));
-                            input_tx = clientnet::spawn_stream(Some(addr), secret, shared.clone(), stop.clone());
-                            picking = false;
-                            devlog::action("trusted host selected");
-                        } else {
-                            pick_phase = 1;
-                            pick_digits.clear();
-                            pick_digit = 0;
-                            pick_status = "Enter the code on the PC".into();
+                    pick_status = if hosts.is_empty() { "Waiting for a PC".into() } else { "Select a PC".into() };
+                    if stick_up {
+                        pick_index = pick_index.saturating_sub(1);
+                    }
+                    if stick_down && !hosts.is_empty() {
+                        pick_index = (pick_index + 1).min(hosts.len() - 1);
+                    }
+                    let mut chosen: Option<usize> = None;
+                    for event in events {
+                        match event {
+                            ux::picker::PickerEvent::Tick(hand) => actions.tick(&session, hand),
+                            ux::picker::PickerEvent::SelectHost(index) => chosen = Some(index),
+                            _ => {}
+                        }
+                    }
+                    // Stick-only fallback when right hand is not pointing at a row.
+                    if chosen.is_none() && targets[1].is_none() && triggers[1] && !was_triggers[1] && !hosts.is_empty() {
+                        actions.tick(&session, 1);
+                        chosen = Some(pick_index);
+                    }
+                    if let Some(index) = chosen {
+                        if let Some(sight) = hosts.get(index) {
+                            pick_index = index;
+                            devlog::action(format!("picker select {} {}", sight.name, sight.addr));
+                            if let Some(saved) = stored.as_ref().filter(|saved| pair::same_host(saved, &sight.id, &sight.addr)) {
+                                let secret = saved.secret;
+                                let addr = sight.addr.clone();
+                                resume = Some((addr.clone(), secret));
+                                input_tx = clientnet::spawn_stream(Some(addr), secret, shared.clone(), stop.clone());
+                                picking = false;
+                                picker_input.reset();
+                                devlog::action("trusted host selected");
+                            } else {
+                                pick_phase = 1;
+                                pick_digits.clear();
+                                pick_status = "Enter the code on the PC".into();
+                            }
                         }
                     }
                 }
-                }
             } else if pick_phase == 1 {
-                if stick_up {
-                    pick_digit = (pick_digit + 1) % 10;
-                }
-                if stick_down {
-                    pick_digit = (pick_digit + 9) % 10;
-                }
-                if trigger_edge {
-                    pick_digits.push(char::from(b'0' + pick_digit));
-                    if pick_digits.len() == 6 {
-                        if let Some(sight) = hosts.get(pick_index) {
-                            let addr = sight.addr.clone();
-                            let id = sight.id.clone();
-                            let code = pick_digits.clone();
-                            let tx = pair_tx.clone();
-                            pick_phase = 2;
-                            pick_status = "Connecting".into();
-                            std::thread::spawn(move || {
-                                let secret = pair::pair_with_host(&addr, &code);
-                                let _ = tx.send((addr, id, secret));
-                            });
+                for event in events {
+                    match event {
+                        ux::picker::PickerEvent::Tick(hand) => actions.tick(&session, hand),
+                        ux::picker::PickerEvent::Digit(d) => {
+                            if pick_digits.len() < ux::picker::CODE_DIGITS {
+                                pick_digits.push(char::from(b'0' + d));
+                                if pick_digits.len() == ux::picker::CODE_DIGITS {
+                                    if let Some(sight) = hosts.get(pick_index) {
+                                        let addr = sight.addr.clone();
+                                        let id = sight.id.clone();
+                                        let code = pick_digits.clone();
+                                        let tx = pair_tx.clone();
+                                        pick_phase = 2;
+                                        pick_status = "Connecting".into();
+                                        std::thread::spawn(move || {
+                                            let secret = pair::pair_with_host(&addr, &code);
+                                            let _ = tx.send((addr, id, secret));
+                                        });
+                                    }
+                                }
+                            }
                         }
+                        ux::picker::PickerEvent::Backspace => {
+                            pick_digits.pop();
+                        }
+                        ux::picker::PickerEvent::Back => {
+                            pick_phase = 0;
+                            pick_digits.clear();
+                            pick_status = if hosts.is_empty() { "Waiting for a PC".into() } else { "Select a PC".into() };
+                        }
+                        ux::picker::PickerEvent::SelectHost(_) => {}
                     }
                 }
             }
@@ -1104,6 +1190,14 @@ fn run() -> anyhow::Result<()> {
         if (menu_edge || b_edge) && auto_join.cancel() {
             pick_phase = 0;
             devlog::action("auto-join cancelled, showing the list");
+        } else if picking && pick_phase == 1 && b_edge {
+            menu_tap.reset();
+            if pick_digits.pop().is_none() {
+                pick_phase = 0;
+            }
+            actions.tick(&session, 1);
+        } else if picking && (menu_edge || b_edge) {
+            menu_tap.reset();
         } else if menu_edge && menu_tap.on_tap(Instant::now()) {
             let _ = input_tx.send(Out::Control("cmd=leave_steamvr".to_string()));
             shared.steamvr_active.store(false, Ordering::Relaxed);
@@ -1114,10 +1208,10 @@ fn run() -> anyhow::Result<()> {
             if b_edge {
                 menu_tap.reset();
             }
-            let visible = ui.toggle_menu();
+            let open = ui.toggle_settings();
             ui_dirty = true;
             devlog::action(format!(
-                "menu toggle press via {} -> bar visible={visible}",
+                "menu toggle press via {} -> settings open={open}",
                 if menu_edge { "menu" } else { "b" }
             ));
             actions.tick(&session, 1);
@@ -1162,7 +1256,7 @@ fn run() -> anyhow::Result<()> {
 
         let chrome_dt = last_chrome.elapsed().as_secs_f32();
         last_chrome = Instant::now();
-        bar_fade = ui::fade_step(bar_fade, if near_bar { 1.0 } else { 0.0 }, chrome_dt);
+        bar_fade = ui::fade_step(bar_fade, if near_bar || ui.settings_open { 1.0 } else { 0.0 }, chrome_dt);
         icon_fade = ui::fade_step(icon_fade, if near_icons || layout_hold.is_some() { 1.0 } else { 0.0 }, chrome_dt);
 
         // The host only answers; Auto asks it once a second. The stored
@@ -1358,7 +1452,8 @@ fn run() -> anyhow::Result<()> {
                 selected: pick_index,
                 phase: pick_phase,
                 digits: &pick_digits,
-                digit: pick_digit,
+                hover: picker_input.hover,
+                pressed: picker_input.captured,
                 status: &pick_status,
                 spin: started.elapsed().as_secs_f32(),
                 light_mode: settings.light_mode,
@@ -1406,9 +1501,25 @@ fn run() -> anyhow::Result<()> {
             }
             None => None,
         };
+        // If the controller is pointing roughly toward the screen without
+        // hitting a surface yet, still project an idle pointer beam from the
+        // hand so you can immediately see where you are aiming.
+        let mut ray_endpoint = aim_point;
+        if ray_endpoint.is_none() && !steamvr_active && !picking {
+            let (_, _, screen_normal) = controls.screen.basis();
+            for index in [1usize, 0usize] {
+                let hand = &hands[index];
+                if hand.active && hand.dir.dot(screen_normal) < -0.35 {
+                    aim_origin = hand.origin;
+                    aim_dir = hand.dir;
+                    ray_endpoint = Some(hand.origin.add(hand.dir.scale(0.85)));
+                    break;
+                }
+            }
+        }
         // Cursor, beam, and dot each own an image. Sharing one image made
         // the cursor sample the beam, which painted a white square on it.
-        if !steamvr_active && (picking || aim_point.is_some()) {
+        if !steamvr_active && (picking || ray_endpoint.is_some()) {
             gpu.upload_beam(slot, &beam_canvas)?;
             gpu.draw(slot, ray_swap_ref.framebuffers[ray_index as usize], CURSOR_TEX, CURSOR_TEX, DrawKind::Beam, [0.0, 0.0, 0.0, 0.0]);
             gpu.upload_dot(slot, &dot_canvas)?;
@@ -1477,11 +1588,12 @@ fn run() -> anyhow::Result<()> {
             let (_, _, normal) = screen.basis();
             let stage_handle = xr_handle(stage.as_raw());
             let settings_wanted = !picking && (ui.settings_open || keyboard_open);
-            let icons_wanted = !picking && icon_fade > 0.04 && !keyboard_open;
-            let bar_wanted = !picking && bar_fade > 0.04;
+            let icons_wanted = !picking && !keyboard_open;
+            let bar_wanted = !picking;
             let cursor_overlay = cursor_overlay_state(&shared, &cursor_canvas, cursor_meta);
             let cursor_wanted = !picking && cursor_overlay.present(desk_w, desk_h);
-            let aim_wanted = !picking && aim_point.is_some();
+            let laser_wanted = !picking && ray_endpoint.is_some();
+            let dot_wanted = !picking && aim_point.is_some();
             let plan = submit::quads_to_submit(&[
                 submit::QuadCandidate {
                     id: submit::QuadId::Desktop,
@@ -1515,19 +1627,19 @@ fn run() -> anyhow::Result<()> {
                 },
                 submit::QuadCandidate {
                     id: submit::QuadId::Laser,
-                    wanted: aim_wanted,
+                    wanted: laser_wanted,
                     space: stage_handle,
                     swapchain: xr_handle(ray_swap_ref.handle.as_raw()),
                 },
                 submit::QuadCandidate {
                     id: submit::QuadId::Dot,
-                    wanted: aim_wanted,
+                    wanted: dot_wanted,
                     space: stage_handle,
                     swapchain: xr_handle(dot_swap_ref.handle.as_raw()),
                 },
             ]);
             let hand_quads = if picking {
-                hand_pointers(&stage, &hands, ray_swap_ref, dot_swap_ref)
+                hand_pointers(&stage, &hands, &picker_hits, head_pos, screen.orientation, normal, ray_swap_ref, dot_swap_ref)
             } else {
                 Vec::new()
             };
@@ -1653,23 +1765,21 @@ fn run() -> anyhow::Result<()> {
             if let Some(Some(layer)) = &cursor_layer {
                 push_ready_quad(&mut layers, layer);
             }
-            // Visible laser from the aiming hand to the hit point (Item C):
-            // a thin quad whose long axis lies along the aim direction.
-            let ray_layer = plan.contains(&submit::QuadId::Laser).then(|| aim_point).flatten().map(|point| {
-                // A short pointer just in front of the hit. A beam from the
-                // hand to the panel is a ribbon across the whole view.
+            // Full-length eye-billboarded laser from the controller to the
+            // hit point (or idle endpoint): local +Y runs along the ray and
+            // local +Z faces the viewer's head so it never turns edge-on.
+            let ray_layer = plan.contains(&submit::QuadId::Laser).then(|| ray_endpoint).flatten().map(|point| {
                 let to_hit = Vec3::new(point.x - aim_origin.x, point.y - aim_origin.y, point.z - aim_origin.z);
-                let reach = to_hit.dot(aim_dir).max(0.05);
-                let len = reach.min(0.22);
-                let end = aim_origin.add(aim_dir.scale(reach));
-                let mid = end.add(aim_dir.scale(-len / 2.0));
-                let right_hint = aim_orientation.rotate(Vec3::new(1.0, 0.0, 0.0));
-                let orientation = grab::quat_along_y(aim_dir, right_hint);
+                let reach = to_hit.dot(aim_dir).max(0.08);
+                let start_off = 0.03f32.min(reach * 0.25);
+                let len = (reach - start_off).max(0.05);
+                let mid = aim_origin.add(aim_dir.scale(start_off + len * 0.5));
+                let orientation = grab::billboard_beam_orientation(mid, aim_dir, head_pos);
                 xr::CompositionLayerQuad::new()
                     .layer_flags(layer_alpha())
                     .space(&stage)
                     .pose(pose_of(mid, orientation))
-                    .size(xr::Extent2Df { width: 0.012, height: len })
+                    .size(xr::Extent2Df { width: 0.009, height: len })
                     .sub_image(
                         xr::SwapchainSubImage::new()
                             .swapchain(&ray_swap_ref.handle)
@@ -1684,7 +1794,7 @@ fn run() -> anyhow::Result<()> {
                 push_ready_quad(&mut layers, layer);
             }
             let dot_layer = plan.contains(&submit::QuadId::Dot).then(|| aim_point).flatten().map(|point| {
-                let size = 0.028f32;
+                let size = 0.026f32;
                 xr::CompositionLayerQuad::new()
                     .layer_flags(layer_alpha())
                     .space(&stage)
@@ -1925,25 +2035,53 @@ fn send_key_chord(vks: &[u8], input_tx: &std::sync::mpsc::Sender<Out>) {
     let _ = input_tx.send(Out::Control(format!("cmd=key_chord;vks={list}")));
 }
 
-/// Laser texture: a narrow vertical core. The sides are transparent, so
-/// the quad does not paint a bar across the view.
+/// Smooth Hermite interpolation matching HLSL `smoothstep(edge0, edge1, x)`.
+#[cfg(target_os = "linux")]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Laser texture matching SteamVR's tapered light-purple brand beam
+/// (`#D0BCFF`, `[0.816, 0.737, 1.0]`), tapering from ~7.2 mm at the controller
+/// base (`y = size - 1`) down to a fine ~1.25 mm tip (`y = 0`) with sleek ~58%
+/// translucency so text stays legible.
 #[cfg(target_os = "linux")]
 fn beam_image() -> Vec<u8> {
     let size = CURSOR_TEX as usize;
     let mut out = vec![0u8; size * size * 4];
-    let mid = size as f32 / 2.0;
-    let core = size as f32 * 0.045;
+    let half = size as f32 * 0.5;
     for y in 0..size {
-        let edge = if y < 8 || y + 8 >= size { 0.35 } else { 1.0 };
+        let ty = y as f32 / (size - 1) as f32;
+        // Taper from 80% half-width near the controller (7.2 mm on a 9 mm quad)
+        // down to 14% near the target tip (~1.26 mm).
+        let half_w = 0.14 + 0.66 * ty;
+        // Soft emergence near the controller base (`ty` near 1.0).
+        let length_fade = if ty > 0.80 {
+            let f = (1.0 - ty) / 0.20;
+            0.12 + 0.88 * f.clamp(0.0, 1.0)
+        } else if y < 2 {
+            (y as f32 + 1.0) / 3.0
+        } else {
+            1.0
+        };
         for x in 0..size {
-            let dx = (x as f32 - mid).abs();
-            let alpha = (1.0 - dx / core).clamp(0.0, 1.0);
-            let alpha = alpha * alpha * edge;
+            let d = ((x as f32 + 0.5) - half).abs() / half;
+            if d >= half_w {
+                continue;
+            }
+            let u = (d / half_w).clamp(0.0, 1.0);
+            let edge = 1.0 - smoothstep(0.45, 1.0, u);
+            let core = 1.0 - smoothstep(0.0, 0.65, u);
+            // Brand light purple #D0BCFF [208, 188, 255] with soft lavender-white core [242, 232, 255].
+            let r = 208.0 + (242.0 - 208.0) * core;
+            let g = 188.0 + (232.0 - 188.0) * core;
+            let alpha = 0.58 * edge * length_fade;
             let o = (y * size + x) * 4;
-            out[o] = 208;
-            out[o + 1] = 188;
+            out[o] = r.round() as u8;
+            out[o + 1] = g.round() as u8;
             out[o + 2] = 255;
-            out[o + 3] = (alpha * 255.0) as u8;
+            out[o + 3] = (alpha * 255.0).clamp(0.0, 255.0).round() as u8;
         }
     }
     out
@@ -1992,28 +2130,32 @@ fn cursor_overlay_state(
     }
 }
 
-/// Aim-dot texture: a soft white disc with a dark rim on transparency.
+/// Aim-dot texture matching SteamVR's `ps_dot`: vibrant brand purple rim
+/// `[0.60, 0.48, 1.0]` blending smoothly into a soft lavender-white center
+/// `[0.96, 0.93, 1.0]` with crisp anti-aliased edges.
 #[cfg(target_os = "linux")]
 fn dot_image() -> Vec<u8> {
     let size = CURSOR_TEX as i32;
     let mut out = vec![0u8; (CURSOR_TEX * CURSOR_TEX * 4) as usize];
-    let center = size / 2;
+    let center = size as f32 * 0.5;
+    let radius = 44.0f32;
     for y in 0..size {
         for x in 0..size {
-            let dx = x - center;
-            let dy = y - center;
-            let d2 = dx * dx + dy * dy;
-            let o = ((y * size + x) * 4) as usize;
-            let d = (d2 as f32).sqrt();
-            if d < 16.0 {
-                out[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
-            } else if d < 22.0 {
-                let alpha = ((22.0 - d) / 6.0 * 255.0) as u8;
-                out[o] = 208;
-                out[o + 1] = 188;
-                out[o + 2] = 255;
-                out[o + 3] = alpha;
+            let dx = (x as f32 + 0.5) - center;
+            let dy = (y as f32 + 0.5) - center;
+            let rn = (dx * dx + dy * dy).sqrt() / radius;
+            if rn >= 1.0 {
+                continue;
             }
+            let core = smoothstep(0.55, 0.0, rn);
+            let edge = smoothstep(1.0, 0.86, rn);
+            let r = 153.0 + (245.0 - 153.0) * core;
+            let g = 122.0 + (237.0 - 122.0) * core;
+            let o = ((y * size + x) * 4) as usize;
+            out[o] = r.round() as u8;
+            out[o + 1] = g.round() as u8;
+            out[o + 2] = 255;
+            out[o + 3] = (edge * 0.92 * 255.0).clamp(0.0, 255.0).round() as u8;
         }
     }
     out
@@ -2069,6 +2211,10 @@ fn layer_alpha() -> openxr::CompositionLayerFlags {
 fn hand_pointers<'a>(
     stage: &'a openxr::Space,
     hands: &[crate::grab::Hand],
+    hits: &[Option<ux::picker::PickerRayHit>; 2],
+    head_pos: Vec3,
+    panel_orientation: Quat,
+    panel_normal: Vec3,
     ray: &'a Swap,
     dot: &'a Swap,
 ) -> Vec<openxr::CompositionLayerQuad<'a, openxr::Vulkan>> {
@@ -2083,17 +2229,22 @@ fn hand_pointers<'a>(
             })
     };
     let mut layers = Vec::new();
-    for hand in hands.iter().filter(|hand| hand.active) {
-        let len = 0.55f32;
-        let mid = hand.origin.add(hand.dir.scale(len * 0.5));
-        let right_hint = hand.orientation.rotate(Vec3::new(1.0, 0.0, 0.0));
-        let aim = grab::quat_along_y(hand.dir, right_hint);
+    for (index, hand) in hands.iter().enumerate() {
+        if !hand.active {
+            continue;
+        }
+        let hit = hits.get(index).copied().flatten();
+        let reach = hit.map(|h| h.reach.max(0.08)).unwrap_or(0.85f32);
+        let start_off = 0.03f32.min(reach * 0.25);
+        let len = (reach - start_off).max(0.05);
+        let mid = hand.origin.add(hand.dir.scale(start_off + len * 0.5));
+        let aim = grab::billboard_beam_orientation(mid, hand.dir, head_pos);
         layers.push(
             xr::CompositionLayerQuad::new()
                 .layer_flags(layer_alpha())
                 .space(stage)
                 .pose(pose_of(mid, aim))
-                .size(xr::Extent2Df { width: 0.008, height: len })
+                .size(xr::Extent2Df { width: 0.009, height: len })
                 .sub_image(image(ray)),
         );
         let body = hand.origin.add(hand.dir.scale(-0.03));
@@ -2105,6 +2256,16 @@ fn hand_pointers<'a>(
                 .size(xr::Extent2Df { width: 0.045, height: 0.11 })
                 .sub_image(image(dot)),
         );
+        if let Some(hit) = hit {
+            layers.push(
+                xr::CompositionLayerQuad::new()
+                    .layer_flags(layer_alpha())
+                    .space(stage)
+                    .pose(pose_of(hit.point.add(panel_normal.scale(0.008)), panel_orientation))
+                    .size(xr::Extent2Df { width: 0.024, height: 0.024 })
+                    .sub_image(image(dot)),
+            );
+        }
     }
     layers
 }
@@ -2114,20 +2275,16 @@ fn ui_picker_layer<'a>(
     stage: &'a openxr::Space,
     screen: &crate::grab::Screen,
     swap: &'a Swap,
-    normal: Vec3,
+    _normal: Vec3,
 ) -> openxr::CompositionLayerQuad<'a, openxr::Vulkan> {
     use openxr as xr;
-    let distance = (screen.center.x * screen.center.x + screen.center.z * screen.center.z)
-        .sqrt()
-        .max(0.5);
-    let (width, height) = crate::ux::picker_size_m(distance);
+    let plane = crate::ux::picker::plane(screen);
     let rect = uipanel::picker_tex_rect();
-    let center = screen.center.add(normal.scale(0.06));
     xr::CompositionLayerQuad::new()
         .layer_flags(layer_alpha())
         .space(stage)
-        .pose(pose_of(center, screen.orientation))
-        .size(xr::Extent2Df { width, height })
+        .pose(pose_of(plane.center, plane.orientation))
+        .size(xr::Extent2Df { width: plane.width, height: plane.height() })
         .sub_image(
             xr::SwapchainSubImage::new()
                 .swapchain(&swap.handle)

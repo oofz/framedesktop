@@ -30,6 +30,7 @@ pub(crate) struct Palette {
     pub(crate) on_success: u32,
     pub(crate) warning: u32,
     pub(crate) on_warning: u32,
+    pub(crate) error: u32,
 }
 
 pub(crate) const DARK: Palette = Palette {
@@ -52,6 +53,7 @@ pub(crate) const DARK: Palette = Palette {
     on_success: rgb(0x00, 0x39, 0x1C),
     warning: rgb(0xFF, 0xB9, 0x5C),
     on_warning: rgb(0x45, 0x2B, 0x00),
+    error: rgb(0xF2, 0xB8, 0xB5),
 };
 
 pub(crate) const LIGHT: Palette = Palette {
@@ -74,6 +76,7 @@ pub(crate) const LIGHT: Palette = Palette {
     on_success: rgb(0xFF, 0xFF, 0xFF),
     warning: rgb(0x8A, 0x4A, 0x00),
     on_warning: rgb(0xFF, 0xFF, 0xFF),
+    error: rgb(0xB3, 0x26, 0x1E),
 };
 
 pub(crate) const fn palette(light_mode: bool) -> Palette {
@@ -196,6 +199,7 @@ mod tests {
                 (p.on_secondary_container, p.secondary_container),
                 (p.on_success, p.success),
                 (p.on_warning, p.warning),
+                (p.error, p.surface_container),
             ];
             for (text, fill) in pairs {
                 assert!(

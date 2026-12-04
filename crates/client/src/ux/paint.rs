@@ -86,9 +86,13 @@ impl<'c, 'a> Painter<'c, 'a> {
     }
 
     pub fn outline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, stroke: f32, rgb: Rgb) {
+        self.outline_alpha(x, y, w, h, r, stroke, rgb, 1.0);
+    }
+
+    pub fn outline_alpha(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, stroke: f32, rgb: Rgb, alpha: f32) {
         let (px, py) = self.px(x, y);
         let s = self.scale;
-        self.canvas.round_rect_outline(px, py, w * s, h * s, r * s, stroke * s, rgb, 1.0);
+        self.canvas.round_rect_outline(px, py, w * s, h * s, r * s, stroke * s, rgb, alpha);
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb) {

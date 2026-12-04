@@ -58,3 +58,24 @@ pub fn render(p: &mut Painter, items: &[Entry<'_>], hot: Option<usize>, selected
         }
     }
 }
+
+/// Subtle, mostly-transparent grabber pill resting below the bottom edge of
+/// the desktop to signal that pointing here reveals the settings menu bar.
+pub fn render_hint(p: &mut Painter, alpha: f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let pal = p.palette;
+    let (w, h) = (p.width(), p.height());
+    let (pill_w, pill_h) = (108.0_f32.min(w - 8.0).max(24.0), 14.0);
+    let cy = 18.0_f32.min(h - pill_h * 0.5 - 2.0).max(pill_h * 0.5 + 2.0);
+    let px = (w - pill_w) * 0.5;
+    let py = cy - pill_h * 0.5;
+    let bg_alpha = if pal == m3::LIGHT { 0.36 } else { 0.28 } * a;
+    p.round_rect(px, py, pill_w, pill_h, pill_h * 0.5, pal.surface_container_high, bg_alpha);
+    p.outline_alpha(px, py, pill_w, pill_h, pill_h * 0.5, 1.0, pal.primary, 0.24 * a);
+    let (bar_w, bar_h) = (52.0_f32.min(pill_w - 20.0).max(16.0), 4.0);
+    let grip = m3::mix(pal.on_surface, pal.primary, 0.50);
+    p.round_rect((w - bar_w) * 0.5, cy - bar_h * 0.5, bar_w, bar_h, bar_h * 0.5, grip, 0.48 * a);
+}

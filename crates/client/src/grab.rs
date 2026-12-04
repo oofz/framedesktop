@@ -25,7 +25,7 @@ impl Vec3 {
         Self::new(self.x + other.x, self.y + other.y, self.z + other.z)
     }
 
-    fn sub(self, other: Self) -> Self {
+    pub fn sub(self, other: Self) -> Self {
         Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
     }
 
@@ -177,6 +177,127 @@ pub fn quat_along_y(dir: Vec3, right_hint: Vec3) -> Quat {
     };
     let fwd = right.cross(up);
     quat_from_basis(right, up, fwd)
+}
+
+/// Eye-billboarded orientation for a laser beam quad: local `+Y` lies along
+/// `dir` (hand to hit point), and local `+Z` (the quad front face) points
+/// directly toward `eye` so the ribbon always presents its full width and
+/// never turns edge-on or back-face culls as the wrist rolls.
+pub fn billboard_beam_orientation(mid: Vec3, dir: Vec3, eye: Vec3) -> Quat {
+    let up = {
+        let len = (dir.x * dir.x + dir.y * dir.y + dir.z * dir.z).sqrt();
+        if len > 1e-6 { dir.scale(1.0 / len) } else { Vec3::new(0.0, 0.0, -1.0) }
+    };
+    let to_eye = eye.sub(mid);
+    // `right = up x to_eye` yields `fwd = right x up = to_eye_perp`, pointing
+    // strictly toward `eye`.
+    let right_hint = up.cross(to_eye);
+    quat_along_y(up, right_hint)
+}
+
+/// Desktop pointer state combining continuous One Euro ray smoothing (no reset
+/// jump on trigger press) with click-freeze, pre-trigger lookback, drag
+/// deadzone, and double-click spatial lock.
+#[derive(Clone, Debug)]
+pub struct DesktopAim {
+    smoother: crate::pointer::RaySmoother,
+    click: framedesktop_protocol::click::ClickStabilizer,
+    hand: Option<usize>,
+    elapsed_ms: u64,
+}
+
+/// Stabilized desktop aim result for one frame.
+#[derive(Clone, Copy, Debug)]
+pub struct DesktopAimSample {
+    pub hit: Hit,
+    pub pixel: (i32, i32),
+    pub world_point: Vec3,
+    pub pinned: bool,
+}
+
+const DESK_HOVER_CUTOFF: f32 = 3.5;
+const DESK_HOVER_BETA: f32 = 25.0;
+const DESK_DRAG_CUTOFF: f32 = 2.0;
+const DESK_DRAG_BETA: f32 = 18.0;
+
+impl Default for DesktopAim {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DesktopAim {
+    pub fn new() -> Self {
+        Self {
+            smoother: crate::pointer::RaySmoother::new(DESK_HOVER_CUTOFF, DESK_HOVER_BETA),
+            click: framedesktop_protocol::click::ClickStabilizer::new(),
+            hand: None,
+            elapsed_ms: 0,
+        }
+    }
+
+    /// Clears smoothing and click-stabilization history (for example when the
+    /// laser leaves the desktop panel or enters a UI sheet).
+    pub fn clear(&mut self) {
+        self.smoother.reset();
+        self.click.clear();
+        self.hand = None;
+    }
+
+    /// Advances the pointer by one frame for `hand_index` aiming at `screen`.
+    /// Returns `None` when the ray misses `screen`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        hand_index: usize,
+        screen: &Screen,
+        origin: Vec3,
+        raw_dir: Vec3,
+        trigger: bool,
+        dt: f32,
+        px_w: u32,
+        px_h: u32,
+    ) -> Option<DesktopAimSample> {
+        let dt_safe = if dt.is_finite() && dt > 0.0 { dt.min(0.25) } else { 1.0 / 90.0 };
+        self.elapsed_ms = self.elapsed_ms.saturating_add((dt_safe * 1000.0).round() as u64);
+
+        // Require the raw ray to hit the panel before priming/updating.
+        let raw_hit = ray_hit(screen, origin, raw_dir)?;
+        if self.hand != Some(hand_index) {
+            self.smoother.reset();
+            self.click.clear();
+            self.hand = Some(hand_index);
+        }
+
+        if trigger {
+            self.smoother.set_params(DESK_DRAG_CUTOFF, DESK_DRAG_BETA);
+        } else {
+            self.smoother.set_params(DESK_HOVER_CUTOFF, DESK_HOVER_BETA);
+        }
+        let smoothed = self.smoother.smooth(
+            crate::pointer::Vec3::new(raw_dir.x, raw_dir.y, raw_dir.z),
+            dt_safe,
+        );
+        let dir = Vec3::new(smoothed.x, smoothed.y, smoothed.z);
+        let hit = ray_hit(screen, origin, dir).unwrap_or(raw_hit);
+
+        let (px, py, world_point) = if px_w > 0 && px_h > 0 {
+            let (raw_x, raw_y) = hit_pixel(&hit, screen, px_w, px_h);
+            let (sx, sy) = self.click.update(self.elapsed_ms, raw_x, raw_y, trigger, px_h);
+            let u = (sx as f32 / px_w.saturating_sub(1).max(1) as f32).clamp(0.0, 1.0);
+            let v = (sy as f32 / px_h.saturating_sub(1).max(1) as f32).clamp(0.0, 1.0);
+            (sx, sy, surface_point_world(screen, u, v))
+        } else {
+            (0, 0, origin.add(dir.scale(hit.distance)))
+        };
+
+        Some(DesktopAimSample {
+            hit,
+            pixel: (px, py),
+            world_point,
+            pinned: self.click.is_pinned(),
+        })
+    }
 }
 
 /// Build a quaternion from orthonormal basis vectors (columns right/up/fwd).
@@ -583,11 +704,8 @@ pub struct Controls {
     prev_view: [bool; 2],
     prev_stick_click: [bool; 2],
     pub curve_available: bool,
-    aim_hover: crate::pointer::RaySmoother,
-    aim_drag: crate::pointer::RaySmoother,
-    aim_hand: Option<usize>,
+    desk_aim: DesktopAim,
     wheel_accum: f32,
-    wheel_h_accum: f32,
     last_tilt_deg: f32,
     /// Bumped by every recenter and location reset. The menu keeps its own
     /// pose while it is open and takes the screen's again when this moves.
@@ -795,11 +913,8 @@ impl Controls {
             prev_view: [false; 2],
             prev_stick_click: [false; 2],
             curve_available,
-            aim_hover: crate::pointer::RaySmoother::new(1.2, 1.6),
-            aim_drag: crate::pointer::RaySmoother::new(0.8, 0.8),
-            aim_hand: None,
+            desk_aim: DesktopAim::new(),
             wheel_accum: 0.0,
-            wheel_h_accum: 0.0,
             last_tilt_deg: 0.0,
             relocations: 0,
         }
@@ -837,37 +952,28 @@ impl Controls {
                 if !hand.active {
                     continue;
                 }
-                if ray_hit(&self.screen, hand.origin, hand.dir).is_none() {
-                    continue;
-                }
-                if self.aim_hand != Some(index) {
-                    self.aim_hover.reset();
-                    self.aim_drag.reset();
-                    self.aim_hand = Some(index);
-                }
-                let raw = crate::pointer::Vec3::new(hand.dir.x, hand.dir.y, hand.dir.z);
-                let smoothed = if hand.trigger {
-                    self.aim_hover.reset();
-                    self.aim_drag.smooth(raw, dt.max(0.001))
-                } else {
-                    self.aim_drag.reset();
-                    self.aim_hover.smooth(raw, dt.max(0.001))
-                };
-                let dir = Vec3::new(smoothed.x, smoothed.y, smoothed.z);
-                if let Some(hit) = ray_hit(&self.screen, hand.origin, dir) {
-                    aiming = Some((index, hit));
+                if let Some(sample) = self.desk_aim.step(
+                    index,
+                    &self.screen,
+                    hand.origin,
+                    hand.dir,
+                    hand.trigger,
+                    dt,
+                    px_w,
+                    px_h,
+                ) {
+                    aiming = Some((index, sample));
                     break;
                 }
             }
             if aiming.is_none() {
-                self.aim_hover.reset();
-                self.aim_drag.reset();
-                self.aim_hand = None;
+                self.desk_aim.clear();
+                self.wheel_accum = 0.0;
             }
-            if let Some((index, hit)) = aiming {
-                out.aim = Some((index, hit));
+            if let Some((index, sample)) = aiming {
+                out.aim = Some((index, sample.hit));
                 if px_w > 0 && px_h > 0 {
-                    out.mouse = Some(hit_pixel(&hit, &self.screen, px_w, px_h));
+                    out.mouse = Some(sample.pixel);
                 }
                 let hand = hands[index];
                 if hand.trigger != self.prev_trigger[index] {
@@ -879,14 +985,14 @@ impl Controls {
                 if hand.stick_click != self.prev_stick_click[index] {
                     out.middle_down = Some(hand.stick_click);
                 }
-                self.wheel_accum += hand.stick_y * dt * 12.0;
-                let notches = self.wheel_accum.trunc();
-                self.wheel_accum -= notches;
-                out.wheel = (notches as i32 * 120).clamp(-1200, 1200) as i16;
-                self.wheel_h_accum += hand.stick_x * dt * 12.0;
-                let h_notches = self.wheel_h_accum.trunc();
-                self.wheel_h_accum -= h_notches;
-                out.wheel_h = (h_notches as i32 * 120).clamp(-1200, 1200) as i16;
+                let other = hands[1 - index];
+                let stick_y = framedesktop_protocol::scroll::pick_stick_y(
+                    hand.active.then_some(hand.stick_y),
+                    other.active.then_some(other.stick_y),
+                );
+                let allow_scroll = !hands[0].grip && !hands[1].grip;
+                out.wheel = framedesktop_protocol::scroll::step(&mut self.wheel_accum, stick_y, dt, allow_scroll);
+                out.wheel_h = 0;
             }
             let b_edge = hands.iter().enumerate().any(|(i, hand)| hand.b && !self.prev_b[i]);
             if b_edge && self.curve_available {
@@ -897,6 +1003,8 @@ impl Controls {
                     _ => 0.0,
                 };
             }
+        } else {
+            self.wheel_accum = 0.0;
         }
         for (i, hand) in hands.iter().enumerate() {
             self.prev_trigger[i] = hand.trigger;
@@ -1252,5 +1360,133 @@ mod tests {
         assert!((controls.pose.width_deg - width).abs() < 1e-4);
         assert!((controls.screen.curve_amount - 0.2).abs() < 1e-4);
         assert_eq!(crate::screen::DEFAULT_DISTANCE, 2.1);
+    }
+
+    #[test]
+    fn billboard_beam_always_faces_the_viewer_eye() {
+        let eye = Vec3::new(0.0, 1.6, 0.0);
+        for (hand, target) in [
+            (Vec3::new(0.25, 1.25, -0.35), Vec3::new(0.0, 1.45, -2.1)),
+            (Vec3::new(-0.30, 1.30, -0.30), Vec3::new(0.5, 1.75, -2.1)),
+            (Vec3::new(0.15, 1.85, -0.25), Vec3::new(-0.4, 1.15, -2.1)),
+            (Vec3::new(0.0, 1.0, -0.5), Vec3::new(0.0, 1.6, -2.1)),
+        ] {
+            let to_target = target.sub(hand);
+            let len = (to_target.x * to_target.x + to_target.y * to_target.y + to_target.z * to_target.z).sqrt();
+            let dir = to_target.scale(1.0 / len);
+            let mid = hand.add(dir.scale(len * 0.5));
+            let q = billboard_beam_orientation(mid, dir, eye);
+            let axis_y = q.rotate(Vec3::new(0.0, 1.0, 0.0));
+            let axis_z = q.rotate(Vec3::new(0.0, 0.0, 1.0));
+            let to_eye = eye.sub(mid);
+            let to_eye_perp = to_eye.sub(dir.scale(to_eye.dot(dir)));
+            let perp_len = (to_eye_perp.x * to_eye_perp.x + to_eye_perp.y * to_eye_perp.y + to_eye_perp.z * to_eye_perp.z).sqrt();
+            let expected_z = to_eye_perp.scale(1.0 / perp_len);
+
+            assert!(axis_y.dot(dir) > 0.999, "beam +Y must lie along aim dir: {axis_y:?} vs {dir:?}");
+            assert!(
+                axis_z.dot(expected_z) > 0.999,
+                "beam front +Z must point strictly toward eye: {axis_z:?} vs {expected_z:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_aim_stabilizes_clicks_unlocks_drags_and_locks_double_clicks() {
+        let mut aim = DesktopAim::new();
+        let screen = default_screen(16.0 / 9.0);
+        let origin = Vec3::new(0.0, screen.center.y, 0.0);
+        let dt = 1.0 / 90.0;
+        let (w, h) = (2560, 1440);
+
+        // Settle hover straight at screen center.
+        let center_dir = Vec3::new(0.0, 0.0, -1.0);
+        let mut hover_px = (0, 0);
+        for _ in 0..10 {
+            let s = aim.step(1, &screen, origin, center_dir, false, dt, w, h).unwrap();
+            hover_px = s.pixel;
+            assert!(!s.pinned);
+        }
+
+        // Pull trigger with a slight recoil jitter (~0.5 deg down): stays pinned at pre-squeeze aim.
+        let jitter_dir = Vec3::new(0.004, -0.009, -1.0);
+        let press = aim.step(1, &screen, origin, jitter_dir, true, dt, w, h).unwrap();
+        assert_eq!(press.pixel, hover_px, "pre-trigger lookback pins exact hover pixel");
+        assert!(press.pinned);
+
+        for frame in 0..6 {
+            let s = if frame % 2 == 0 { 0.008 } else { -0.008 };
+            let wobble = Vec3::new(s, -0.007, -1.0);
+            let held = aim.step(1, &screen, origin, wobble, true, dt, w, h).unwrap();
+            assert_eq!(held.pixel, hover_px, "jitter during click never drags");
+            assert!(held.pinned);
+        }
+
+        // Release stays on the pinned pixel.
+        let release = aim.step(1, &screen, origin, jitter_dir, false, dt, w, h).unwrap();
+        assert_eq!(release.pixel, hover_px);
+        assert!(!release.pinned);
+
+        // Quick second click ~100 ms later with ~0.6 deg wrist drift locks to click 1.
+        let drifted = Vec3::new(0.009, 0.006, -1.0);
+        for _ in 0..8 {
+            aim.step(1, &screen, origin, drifted, false, dt, w, h);
+        }
+        let click2 = aim.step(1, &screen, origin, drifted, true, dt, w, h).unwrap();
+        assert_eq!(click2.pixel, hover_px, "double-click locks onto click 1");
+        assert!(click2.pinned);
+
+        // Intentional drag 6 deg to the right breaks out of the deadzone cleanly.
+        let drag_dir = Vec3::new(0.11, 0.0, -1.0);
+        let mut dragged = click2;
+        for _ in 0..12 {
+            dragged = aim.step(1, &screen, origin, drag_dir, true, dt, w, h).unwrap();
+        }
+        assert!(!dragged.pinned, "deliberate drag unlocks deadzone");
+        assert!(dragged.pixel.0 > hover_px.0 + 100, "drag moved right: {:?}", dragged.pixel);
+    }
+
+    #[test]
+    fn thumbstick_scroll_matches_steamvr_smooth_vertical_and_either_hand() {
+        let mut controls = Controls::new(16.0 / 9.0, false);
+        let dt = 1.0 / 90.0;
+        let mut right = Hand::idle();
+        right.active = true;
+        right.origin = Vec3::new(0.0, controls.screen.center.y, 0.0);
+        right.dir = Vec3::new(0.0, 0.0, -1.0);
+        let mut left = Hand::idle();
+        left.active = true;
+        left.origin = Vec3::new(-0.3, controls.screen.center.y, 0.0);
+        left.dir = Vec3::new(0.0, 0.0, 1.0); // pointing away from screen
+
+        // Inside deadzone (and horizontal deflection): zero scroll.
+        right.stick_y = 0.06;
+        right.stick_x = 1.0;
+        for _ in 0..60 {
+            let out = controls.update([&left, &right], dt, 1920, 1080);
+            assert_eq!(out.wheel, 0);
+            assert_eq!(out.wheel_h, 0);
+        }
+
+        // Smooth per-frame vertical scroll from aiming hand, vertical-only.
+        right.stick_y = -0.5;
+        let mut total = 0i32;
+        let mut frames = 0usize;
+        for _ in 0..90 {
+            let out = controls.update([&left, &right], dt, 1920, 1080);
+            assert_eq!(out.wheel_h, 0);
+            if out.wheel != 0 {
+                frames += 1;
+                total += out.wheel as i32;
+                assert!(out.wheel < 0 && out.wheel.abs() < 120, "smooth fractional delta: {}", out.wheel);
+            }
+        }
+        assert!(frames >= 80 && total < -400, "smooth downward scroll: frames={frames} total={total}");
+
+        // Aiming hand neutral, other hand scrolls -> fallback works.
+        right.stick_y = 0.0;
+        left.stick_y = 1.0;
+        let out = controls.update([&left, &right], dt, 1920, 1080);
+        assert!(out.wheel > 0, "other hand thumbstick scrolls while aiming hand points");
     }
 }

@@ -230,6 +230,8 @@ mod tests {
         assert!(TOOLS_DP.1 >= min);
         assert!(kblayout::UNIT_DP - kblayout::KEY_GAP_DP >= min, "keyboard key face");
         assert!(kblayout::CLOSE_DP >= min, "keyboard close button");
+        assert!(picker::PAD_KEY_W >= min && picker::PAD_KEY_H >= min, "pairing pad key");
+        assert!(picker::ROW_DP >= min, "picker host row");
     }
 
     #[test]

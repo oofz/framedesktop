@@ -21,7 +21,7 @@ const HEADER_PNG: &[u8] = include_bytes!("../../../assets/steam-header-920x430.p
 const CAPSULE_PNG: &[u8] = include_bytes!("../../../assets/steam-capsule-600x900.png");
 const HERO_PNG: &[u8] = include_bytes!("../../../assets/steam-hero-1920x620.png");
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/steam-logo-1280x360.png");
-const ICON_PNG: &[u8] = include_bytes!("../../../assets/steam-icon-256.png");
+pub(crate) const ICON_PNG: &[u8] = include_bytes!("../../../assets/steam-icon-256.png");
 
 /// Steam client builds require an explicit `logoPosition` in `<appid>.json`
 /// before rendering `<appid>_logo.png` over `<appid>_hero.png`.

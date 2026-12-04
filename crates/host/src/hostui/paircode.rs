@@ -22,7 +22,7 @@ use super::{child, font_handle, m3, px, type_font, widget, ID_LINK_DEBUG, ID_STA
 
 pub(crate) const ID_PAIR_CODE: i32 = 214;
 const CLASS: &str = "FdPairCode";
-const CAPTION: &str = "Enter this code on the headset";
+const CAPTION: &str = "Open Frame Desktop on headset, enter code";
 const GROUP: usize = 3;
 
 static SHOWN: Mutex<String> = Mutex::new(String::new());

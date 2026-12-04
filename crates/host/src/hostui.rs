@@ -57,6 +57,7 @@ pub const ID_MODE_STREAM: i32 = 211;
 pub const ID_LINK_DEBUG: i32 = 212;
 pub const ID_SETTINGS: i32 = 213;
 pub const ID_LIGHT_MODE: i32 = 215;
+pub const ID_HEADSET_APP: i32 = 217;
 
 pub(crate) const ROUTES: [&str; 3] = ["headset", "both", "pc"];
 pub(crate) const QUALITY_NAMES: [&str; 4] = ["Sharp", "Balanced", "Smooth", "Battery"];
@@ -451,7 +452,17 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
     y += settings_h + section;
     let closed_h = y - section + margin;
 
-    let general_h = pad + label_h + gap + field_h + row + field_h + row + field_h + pad;
+    let show_headset_btn = !scene && !crate::state::OVERLAY_MODE.load(Ordering::Relaxed);
+    let general_h = pad
+        + label_h
+        + gap
+        + field_h
+        + row
+        + field_h
+        + row
+        + field_h
+        + if show_headset_btn { row + field_h } else { 0 }
+        + pad;
     let general_card = rect(margin, sheet_y, card_w, general_h);
     let general_title = (rect(x, sheet_y + pad, field_w, label_h), "General".to_string());
     let switch_y = sheet_y + pad + label_h + gap;
@@ -502,6 +513,12 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
     if let Some(fps) = fps {
         owner_button(fps);
         let _ = unsafe { ShowWindow(fps, SW_HIDE) };
+    }
+    if show_headset_btn {
+        tonal_button(hwnd, x, switch_y + 3 * (field_h + row), field_w, field_h, ID_HEADSET_APP, "Headset app", &body_font);
+        if let Some(btn) = child(hwnd, ID_HEADSET_APP) {
+            let _ = unsafe { ShowWindow(btn, SW_HIDE) };
+        }
     }
     let open_card_y = sheet_y + general_h + section;
     let open_btn_y = open_card_y + pad;
@@ -567,9 +584,16 @@ pub(crate) fn apply_sheet_visibility(hwnd: HWND) {
         set(id, !open && !pairing);
     }
     set(paircode::ID_PAIR_CODE, !open && pairing);
-    for id in [ID_LIGHT_MODE, ID_STARTUP, ID_FPS] {
+    for id in [ID_LIGHT_MODE, ID_STARTUP, ID_FPS, ID_HEADSET_APP] {
         set(id, open);
     }
+}
+
+pub fn open_headset_app(hwnd: HWND, hub: &std::sync::Arc<ControlHub>) {
+    if SETTINGS_SHEET_OPEN.load(Ordering::Relaxed) {
+        toggle_settings_sheet(hwnd);
+    }
+    installoverlay::open_manual(hwnd, hub);
 }
 
 pub(crate) fn toggle_settings_sheet(hwnd: HWND) {
@@ -686,7 +710,7 @@ pub fn refresh(hwnd: HWND, hub: &ControlHub) {
     if theme_changed {
         apply_theme(hwnd);
     }
-    installoverlay::keep_settings_covered(hwnd);
+    installoverlay::sync_live_state(hwnd, &code, connected);
 }
 
 pub(crate) fn apply_theme(hwnd: HWND) {

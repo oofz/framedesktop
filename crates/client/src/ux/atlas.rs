@@ -18,7 +18,7 @@ const GUTTER: i32 = 16;
 pub const SHEET_DP: (f32, f32) = (super::sheet_layout::SHEET_DP_W, super::sheet_layout::SHEET_DP_H);
 pub const BAR_DP: (f32, f32) = (480.0, 64.0);
 pub const TOOLS_DP: (f32, f32) = (440.0, 80.0);
-pub const PICKER_DP: (f32, f32) = (600.0, 440.0);
+pub const PICKER_DP: (f32, f32) = (600.0, 600.0);
 pub const KEYBOARD_DP: (f32, f32) = (super::kblayout::WIDTH_DP, super::kblayout::HEIGHT_DP);
 pub const STATS_DP: (f32, f32) = (super::statsplace::WIDTH_DP, super::statsplace::HEIGHT_DP);
 

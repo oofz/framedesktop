@@ -38,6 +38,7 @@ impl ToolGlyph {
 pub enum Icon {
     Tool(ToolGlyph),
     Back,
+    Backspace,
     Check,
     Computer,
     ChevronRight,
@@ -107,6 +108,11 @@ pub fn draw(p: &mut Painter, icon: Icon, x: f32, y: f32, size: f32, rgb: Rgb) {
         Icon::Back => {
             line(p, &[(20.0, 12.0), (4.5, 12.0)]);
             line(p, &[(11.0, 5.0), (4.0, 12.0), (11.0, 19.0)]);
+        }
+        Icon::Backspace => {
+            line(p, &[(8.5, 5.0), (20.5, 5.0), (20.5, 19.0), (8.5, 19.0), (3.0, 12.0), (8.5, 5.0)]);
+            line(p, &[(11.5, 9.0), (17.0, 15.0)]);
+            line(p, &[(17.0, 9.0), (11.5, 15.0)]);
         }
         Icon::Check => line(p, &[(5.0, 12.5), (9.5, 17.0), (19.0, 7.0)]),
         Icon::Computer => {

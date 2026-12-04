@@ -25,6 +25,9 @@ mod math;
 mod pointer;
 mod session;
 mod shaders;
+mod sky_shaders;
+#[cfg(test)]
+mod sky_preview;
 
 use beam::*;
 use draw::*;
@@ -90,6 +93,9 @@ pub fn run(stop: Arc<AtomicBool>, lines: Arc<Mutex<Vec<String>>>, hub: Arc<crate
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+    if crate::state::take_leave_steamvr() {
+        let _ = crate::hostsys::leave_steamvr();
+    }
     Ok(())
 }
 
@@ -149,6 +155,9 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
     let mut menu_uploaded = u64::MAX;
     let mut bar_key: (u8, bool) = (u8::MAX, false);
     let mut tools_key = u32::MAX;
+    let mut hint_light: Option<bool> = None;
+    let mut bar_fade = 0.0f32;
+    let mut icon_fade = 0.0f32;
     let mut logged_menu = false;
     let started = std::time::Instant::now();
     let mut desktop: Option<DesktopTex> = None;
@@ -387,6 +396,7 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
                 }
                 crate::scene_menu::BarItem::Standalone => {
                     crate::state::request_standalone();
+                    crate::state::request_leave_steamvr();
                     stop.store(true, Ordering::Relaxed);
                     return Ok(());
                 }
@@ -441,7 +451,26 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
             upload_layout(&gpu, &capture.context, px_w, px_h, &menu)?;
             mesh_key = Some(key);
         }
-        if view.show_bar {
+        let fade_t = (dt / 0.18).clamp(0.0, 1.0);
+        bar_fade += ((if view.show_bar { 1.0 } else { 0.0 }) - bar_fade) * fade_t;
+        icon_fade += ((if view.show_icons { 1.0 } else { 0.0 }) - icon_fade) * fade_t;
+        if hint_light != Some(menu.light_mode) {
+            let bar_hint = crate::scene_menu::bar_hint_bitmap(menu.light_mode);
+            let tools_hint = crate::scene_widgets::tools_hint_rgba(menu.light_mode);
+            let mut ok = true;
+            if let Err(err) = gpu.upload_bar_hint(&capture.device, &capture.context, &bar_hint) {
+                crate::devlog::error(format!("scene bar hint texture: {err:#}"));
+                ok = false;
+            }
+            if let Err(err) = gpu.upload_tools_hint(&capture.device, &capture.context, &tools_hint) {
+                crate::devlog::error(format!("scene tools hint texture: {err:#}"));
+                ok = false;
+            }
+            if ok {
+                hint_light = Some(menu.light_mode);
+            }
+        }
+        if view.show_bar || bar_fade > 0.02 {
             let key = (view.bar_hot.map(|index| index as u8).unwrap_or(254), menu.light_mode);
             if key != bar_key {
                 let pixels = crate::scene_menu::bar_bitmap(view.bar_hot, menu.light_mode);
@@ -498,6 +527,9 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
             menu.theme,
             started.elapsed().as_secs_f32(),
             open_t,
+            bar_fade,
+            icon_fade,
+            board.is_open(),
             menu.curve,
             meters_w,
             meters_h,

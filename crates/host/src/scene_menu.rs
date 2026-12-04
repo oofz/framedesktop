@@ -4,7 +4,7 @@
 //! right controller and feeds a [`Sample`] in each frame.
 
 mod raster;
-pub use raster::{bar as bar_bitmap, raster};
+pub use raster::{bar as bar_bitmap, bar_hint as bar_hint_bitmap, raster};
 use raster::card_at;
 
 /// Angular width when no scene keys are saved. Also the prime pose.

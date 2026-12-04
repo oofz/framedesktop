@@ -75,6 +75,17 @@ pub fn bar_rgba(labels: &[&str], accent: Option<usize>, hot: Option<usize>, ligh
     px
 }
 
+pub fn bar_hint_rgba(labels: &[&str], light_mode: bool) -> Vec<u8> {
+    let pal = m3::palette(light_mode);
+    let (w, h) = bar_px(labels);
+    let mut px = vec![0u8; w as usize * h as usize * 4];
+    let mut canvas = Canvas::new(&mut px, w as usize, h as usize);
+    canvas.clear(pal.surface, 0);
+    let mut painter = Painter::with_palette(&mut canvas, Region { x: 0, y: 0, w: w as i32, h: h as i32 }, PX_PER_DP, pal);
+    barstrip::render_hint(&mut painter, 1.0);
+    px
+}
+
 /// `active` and `hovered` are tool indexes. A held tool hides hover.
 pub fn tools_rgba(active: Option<usize>, hovered: Option<usize>, pressed: bool, light_mode: bool) -> Vec<u8> {
     let pal = m3::palette(light_mode);
@@ -90,6 +101,17 @@ pub fn tools_rgba(active: Option<usize>, hovered: Option<usize>, pressed: bool, 
         &mut painter,
         toolstrip::Tools { active, hovered, pressed: hovered.is_some() && pressed },
     );
+    px
+}
+
+pub fn tools_hint_rgba(light_mode: bool) -> Vec<u8> {
+    let pal = m3::palette(light_mode);
+    let (w, h) = tools_px();
+    let mut px = vec![0u8; w as usize * h as usize * 4];
+    let mut canvas = Canvas::new(&mut px, w as usize, h as usize);
+    canvas.clear(pal.surface, 0);
+    let mut painter = Painter::with_palette(&mut canvas, Region { x: 0, y: 0, w: w as i32, h: h as i32 }, PX_PER_DP, pal);
+    toolstrip::render_hint(&mut painter, 1.0);
     px
 }
 
@@ -139,4 +161,29 @@ pub fn stats_badge_rgba(text: &str, light_mode: bool) -> Vec<u8> {
     let fit = p.fit(m3::LABEL_LARGE, text, (w - 28.0).max(1.0));
     p.text_center(w * 0.5, h * 0.5, m3::LABEL_LARGE, &fit, pal.on_surface);
     px
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reveal_hints_are_centered_and_mostly_transparent() {
+        let labels = ["Recenter", "Settings", "Keyboard", "Exit SteamVR"];
+        let (bw, bh) = bar_px(&labels);
+        let dark_bar = bar_hint_rgba(&labels, false);
+        let light_bar = bar_hint_rgba(&labels, true);
+        assert_eq!(dark_bar.len(), (bw * bh * 4) as usize);
+        assert_eq!(dark_bar[3], 0, "bar hint corner stays transparent");
+        let bar_center = ((18.0 * PX_PER_DP) as usize * bw as usize + (bw as usize / 2)) * 4 + 3;
+        assert!(dark_bar[bar_center] > 40 && dark_bar[bar_center] < 190, "subtle bar hint alpha={}", dark_bar[bar_center]);
+        assert_ne!(dark_bar, light_bar, "light mode switches hint palette");
+
+        let (tw, th) = tools_px();
+        let tools = tools_hint_rgba(false);
+        assert_eq!(tools.len(), (tw * th * 4) as usize);
+        assert_eq!(tools[3], 0, "tools hint corner stays transparent");
+        let tools_center = (((TOOLS_DP.1 - 18.0) * PX_PER_DP) as usize * tw as usize + (tw as usize / 2)) * 4 + 3;
+        assert!(tools[tools_center] > 40 && tools[tools_center] < 190, "subtle tools hint alpha={}", tools[tools_center]);
+    }
 }
