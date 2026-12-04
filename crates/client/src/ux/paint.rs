@@ -2,7 +2,9 @@
 //! scale drawn by the exact-coverage font raster.
 
 use super::canvas::{Canvas, Rgb};
-use super::m3::{self, Palette, TypeStyle};
+#[cfg(test)]
+use super::m3;
+use super::m3::{Palette, TypeStyle};
 
 /// Pixel rectangle of a surface inside the UI texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +28,7 @@ fn face(style: TypeStyle) -> &'static crate::font::Face {
 }
 
 impl<'c, 'a> Painter<'c, 'a> {
+    #[cfg(test)]
     pub fn new(canvas: &'c mut Canvas<'a>, region: Region, scale: f32) -> Self {
         Self::with_palette(canvas, region, scale, m3::DARK)
     }

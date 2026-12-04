@@ -1,8 +1,7 @@
 //! Windows shell integration: DPI awareness, font smoothing, keep-awake,
 //! start-with-Windows, tray helpers, DPAPI, and launching SteamVR (W1/W2/V1).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::Ordering;
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -308,33 +307,6 @@ fn each_process(mut visit: impl FnMut(&PROCESSENTRY32W) -> bool) {
         }
         let _ = CloseHandle(snapshot);
     }
-}
-
-/// After a SteamVR launch, wait for the VR server to appear and then exit;
-/// on exit the desktop session resumes with a fresh keyframe (V1).
-pub fn spawn_steamvr_watcher(want_key: std::sync::Arc<AtomicBool>) {
-    std::thread::Builder::new()
-        .name("steamvr-watch".into())
-        .spawn(move || {
-            let mut seen = false;
-            for _ in 0..600 {
-                std::thread::sleep(Duration::from_secs(1));
-                let running = process_running("vrserver.exe");
-                if running {
-                    seen = true;
-                }
-                if seen && !running {
-                    break;
-                }
-                if !seen && !crate::state::STEAMVR_ACTIVE.load(Ordering::Relaxed) {
-                    return;
-                }
-            }
-            crate::state::STEAMVR_ACTIVE.store(false, Ordering::Relaxed);
-            want_key.store(true, Ordering::Relaxed);
-            crate::devlog::action("steamvr exited, desktop resume requested");
-        })
-        .ok();
 }
 
 #[cfg(test)]

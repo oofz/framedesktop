@@ -99,7 +99,8 @@ fn launch_and_confirm(link: &mut Link, seed: u8, host_seed: u8) -> Headset {
     assert!(matches!(link.open(&first), Opened::Promoted), "seq=1 confirmation must promote");
     assert!(matches!(link.open(&first), Opened::Replay(1)));
     let ping = headset.send(&Packet::Ping(7));
-    assert!(matches!(link.open(&ping), Opened::Packet(2, Packet::Ping(7))));
+    assert!(matches!(link.open(&ping), Opened::Packet(Packet::Ping(7))));
+    assert_eq!(link.last_seq(), 2);
     // The promoted host session is the one this headset derived.
     let active = link.active.as_ref().unwrap();
     let from_host = seal(&active.udp.send, DIR_HOST, 1, &Packet::Confirm(active.tag));
@@ -119,16 +120,19 @@ fn a_relaunched_headset_gets_a_fresh_session_and_its_seq_1_is_not_a_replay() {
     let forged_answer = answer(forger.hello_to(&mut link, 0x20));
     forger.derive(&forged_answer, &[0x13; 32]);
     assert!(matches!(link.open(&forger.confirm()), Opened::Undecryptable));
-    assert!(matches!(link.open(&first.send(&Packet::Ping(8))), Opened::Packet(3, Packet::Ping(8))));
+    assert!(matches!(link.open(&first.send(&Packet::Ping(8))), Opened::Packet(Packet::Ping(8))));
+    assert_eq!(link.last_seq(), 3);
 
     // Relaunch while the old session is still held: the new process restarts
     // at seq=1. Until it confirms, the old session is untouched.
     let mut second = Headset::launch(2);
     let second_answer = answer(second.hello_to(&mut link, 0x30));
     second.derive(&second_answer, &PAIRED);
-    assert!(matches!(link.open(&first.send(&Packet::Ping(9))), Opened::Packet(4, Packet::Ping(9))));
+    assert!(matches!(link.open(&first.send(&Packet::Ping(9))), Opened::Packet(Packet::Ping(9))));
+    assert_eq!(link.last_seq(), 4);
     assert!(matches!(link.open(&second.confirm()), Opened::Promoted), "seq=1 confirmation must promote");
-    assert!(matches!(link.open(&second.send(&Packet::Ping(1))), Opened::Packet(2, Packet::Ping(1))));
+    assert!(matches!(link.open(&second.send(&Packet::Ping(1))), Opened::Packet(Packet::Ping(1))));
+    assert_eq!(link.last_seq(), 2);
     // The old process's keys no longer open anything.
     assert!(matches!(link.open(&first.send(&Packet::Ping(10))), Opened::Undecryptable));
 

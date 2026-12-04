@@ -56,11 +56,6 @@ pub fn store(host: &str, id: &str, secret: &[u8; 32]) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn forget() {
-    let _ = std::fs::remove_file(hosts_path());
-    crate::devlog::action("trusted host forgotten");
-}
-
 /// Run one pairing attempt against `host:port` with the 6-digit code.
 /// Returns the derived long-term secret on success.
 pub fn pair_with_host(addr: &str, code: &str) -> Option<[u8; 32]> {

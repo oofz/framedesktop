@@ -5,6 +5,7 @@ use super::icons::{self, Icon, ToolGlyph};
 use super::m3;
 use super::paint::Painter;
 
+#[cfg(test)]
 pub const TOOLS_REST: m3::Rgb = m3::SURFACE_CONTAINER_HIGH;
 /// Active indicator behind a tool icon, M3 navigation style.
 pub const INDICATOR_DP: (f32, f32) = (56.0, 32.0);

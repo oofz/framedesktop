@@ -79,6 +79,7 @@ pub struct Quat {
 }
 
 impl Quat {
+    #[cfg(test)]
     pub const IDENTITY: Self = Self { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
 
     /// Conjugate, which is the inverse for a unit quaternion.
@@ -243,42 +244,6 @@ fn surface_point(u: f32, y: f32, width: f32, radius: Option<f32>) -> Vec3 {
     }
 }
 
-/// One full-resolution composition quad covering a horizontal slice of the
-/// desktop. The compositor samples the stream texture directly, so curving
-/// the panel does not resample it into the eye buffer.
-#[derive(Clone, Copy, Debug)]
-pub struct PanelStrip {
-    pub center: Vec3,
-    pub width: f32,
-    /// Unit axis along the chord, left to right, in panel space.
-    pub right: Vec3,
-    /// Unit facing normal in panel space. +Z faces the viewer when flat.
-    pub normal: Vec3,
-    pub u0: f32,
-    pub u1: f32,
-}
-
-pub fn panel_strips(width: f32, curve: f32, count: usize) -> Vec<PanelStrip> {
-    let count = count.max(1);
-    let radius = radius_for(curve);
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let u0 = i as f32 / count as f32;
-        let u1 = (i + 1) as f32 / count as f32;
-        let a = surface_point(u0, 0.0, width, radius);
-        let b = surface_point(u1, 0.0, width, radius);
-        let dx = b.x - a.x;
-        let dz = b.z - a.z;
-        let len = (dx * dx + dz * dz).sqrt().max(1.0e-4);
-        let right = Vec3::new(dx / len, 0.0, dz / len);
-        // right × up. On a flat panel this is +Z, toward the viewer.
-        let normal = Vec3::new(-right.z, 0.0, right.x);
-        let center = Vec3::new((a.x + b.x) * 0.5, 0.0, (a.z + b.z) * 0.5);
-        out.push(PanelStrip { center, width: len, right, normal, u0, u1 });
-    }
-    out
-}
-
 /// Generate the panel mesh for `width` x `height` metres and `curve`.
 ///
 /// Layout: row `0` is the top edge (`v = 0`, `y = +height/2`), row `1` the
@@ -307,12 +272,6 @@ pub fn panel_mesh(width: f32, height: f32, curve: f32) -> CurvedMesh {
         indices.extend_from_slice(&[tl, bl, tr, tr, bl, br]);
     }
     CurvedMesh { vertices, indices, segments: SEGMENTS, radius, width, height, curve }
-}
-
-/// Convenience alias returning just `(vertices, indices)`.
-pub fn generate_vertices(width: f32, height: f32, curve: f32) -> (Vec<Vertex>, Vec<u32>) {
-    let mesh = panel_mesh(width, height, curve);
-    (mesh.vertices, mesh.indices)
 }
 
 /// Intersect a ray with one vertical chord segment of the curved panel.
@@ -420,23 +379,6 @@ pub fn ray_panel_intersect(
             }
         }
     }
-}
-
-/// Map `(u, v)` in `0..=1` to a pixel in a `width` x `height` image.
-///
-/// `(0, 0)` is the top-left pixel `(0, 0)` and `(1, 1)` the bottom-right
-/// pixel `(width - 1, height - 1)`; out-of-range UVs are clamped and a
-/// zero-sized image maps to `(0, 0)`.
-pub fn uv_to_pixel(u: f32, v: f32, width: u32, height: u32) -> (i32, i32) {
-    if width == 0 || height == 0 {
-        return (0, 0);
-    }
-    let x = (u.clamp(0.0, 1.0) * width as f32).round();
-    let y = (v.clamp(0.0, 1.0) * height as f32).round();
-    (
-        x.clamp(0.0, (width - 1) as f32) as i32,
-        y.clamp(0.0, (height - 1) as f32) as i32,
-    )
 }
 
 #[cfg(test)]
@@ -737,40 +679,5 @@ mod tests {
         let away = Vec3::new(0.0, 0.0, 1.0);
         assert_eq!(ray_panel_intersect(viewer, away, centre, Quat::IDENTITY, W, H, 0.0), None);
         assert_eq!(ray_panel_intersect(viewer, away, centre, Quat::IDENTITY, W, H, 1.0), None);
-    }
-
-    #[test]
-    fn pixel_mapping_corners_centre_and_clamps() {
-        assert_eq!(uv_to_pixel(0.0, 0.0, 1920, 1080), (0, 0));
-        assert_eq!(uv_to_pixel(1.0, 1.0, 1920, 1080), (1919, 1079));
-        assert_eq!(uv_to_pixel(1.0, 0.0, 1920, 1080), (1919, 0));
-        assert_eq!(uv_to_pixel(0.0, 1.0, 1920, 1080), (0, 1079));
-        assert_eq!(uv_to_pixel(0.5, 0.5, 1920, 1080), (960, 540));
-        // Out-of-range UVs clamp to the image bounds.
-        assert_eq!(uv_to_pixel(-1.0, 2.0, 1920, 1080), (0, 1079));
-        assert_eq!(uv_to_pixel(2.0, -1.0, 1920, 1080), (1919, 0));
-        assert_eq!(uv_to_pixel(0.5, 0.5, 0, 0), (0, 0));
-    }
-
-    #[test]
-    fn strips_cover_the_panel_and_bow_toward_the_viewer() {
-        let flat = panel_strips(2.0, 0.0, 4);
-        assert_eq!(flat.len(), 4);
-        assert!((flat[0].u0 - 0.0).abs() < 1e-5);
-        assert!((flat[3].u1 - 1.0).abs() < 1e-5);
-        let sum: f32 = flat.iter().map(|strip| strip.width).sum();
-        assert!((sum - 2.0).abs() < 1e-3, "flat widths {sum}");
-        assert!(flat.iter().all(|strip| strip.center.z.abs() < 1e-4 && strip.normal.z > 0.9));
-        let curved = panel_strips(2.0, 1.0, 8);
-        assert!(curved[0].center.z > curved[4].center.z, "edges come toward the viewer");
-        assert!(curved.iter().all(|strip| strip.width > 0.0 && strip.normal.z > 0.0));
-    }
-
-    #[test]
-    fn generate_vertices_matches_panel_mesh() {
-        let (vertices, indices) = generate_vertices(W, H, 0.3);
-        let mesh = panel_mesh(W, H, 0.3);
-        assert_eq!(vertices, mesh.vertices);
-        assert_eq!(indices, mesh.indices);
     }
 }

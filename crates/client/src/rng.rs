@@ -47,6 +47,7 @@ pub fn startup_health_check() -> Result<(), RngFault> {
 }
 
 /// One 32-byte ephemeral secret from the kernel CSPRNG.
+#[cfg(test)]
 pub fn ephemeral_secret() -> [u8; 32] {
     let mut secret = [0u8; 32];
     os_random(&mut secret);

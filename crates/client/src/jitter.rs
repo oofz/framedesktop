@@ -9,7 +9,6 @@
 
 use std::collections::VecDeque;
 
-pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 /// Default occupancy target: 30 ms of stereo frames.
 pub const DEFAULT_TARGET_FRAMES: usize = 1_440;
@@ -68,10 +67,7 @@ impl JitterBuffer {
         }
     }
 
-    pub fn target_frames(&self) -> usize {
-        self.target_frames
-    }
-
+    #[cfg(test)]
     pub fn prefill_frames(&self) -> usize {
         self.prefill_frames
     }
@@ -83,14 +79,17 @@ impl JitterBuffer {
     }
 
     /// True once the prefill threshold has been reached and playback runs.
+    #[cfg(test)]
     pub fn is_ready(&self) -> bool {
         self.started
     }
 
+    #[cfg(test)]
     pub fn late_dropped_frames(&self) -> u64 {
         self.late_dropped_frames
     }
 
+    #[cfg(test)]
     pub fn concealed_frames(&self) -> u64 {
         self.concealed_frames
     }

@@ -1,7 +1,5 @@
-//! Small Wave-B feature logic, each piece pure and tested:
-//! refresh-rate choice (H11), recommended desktop size (W8), HDR
-//! tone mapping (Q5), environment backdrop colours (H8/H15),
-//! display gamma (H17), and the stored-host list (H12).
+//! Small client helper logic: refresh-rate choice, caps negotiation,
+//! and environment backdrop colours.
 
 /// Caps the host already parses. `rates` is the runtime list in millihertz.
 /// An empty list is `rates=` with nothing after it, which is what the first
@@ -39,35 +37,6 @@ pub fn choose_refresh(available: &[f32], preferred: f32) -> Option<f32> {
     rates.first().copied()
 }
 
-/// Recommended desktop size in pixels for a panel of `angular_deg` at
-/// `panel_ppd` pixels per degree and the given aspect (W8): rendering
-/// the desktop near 1 desktop pixel per panel pixel keeps text crisp
-/// without wasting encode bandwidth, so the recommended width is the
-/// panel's on-screen footprint rounded to a multiple of 16.
-pub fn recommended_desktop(angular_deg: f32, panel_ppd: f32, aspect: f32) -> (u32, u32) {
-    let ppd = if panel_ppd.is_finite() && panel_ppd > 0.0 { panel_ppd } else { 20.0 };
-    let width = (angular_deg.max(1.0) * ppd).round() as u32;
-    let width = (width / 16).max(1) * 16;
-    let aspect = if aspect.is_finite() && aspect > 0.1 { aspect } else { 16.0 / 9.0 };
-    (width, ((width as f32 / aspect) as u32 / 8).max(1) * 8)
-}
-
-/// Reinhard tone map of one linear HDR sample to `0..=1` (Q5 fallback
-/// path for showing HDR desktops on the SDR panels).
-pub fn tonemap_reinhard(x: f32) -> f32 {
-    if !x.is_finite() || x <= 0.0 {
-        return 0.0;
-    }
-    x / (1.0 + x)
-}
-
-/// Whether a captured desktop should be treated as HDR for the UI
-/// label / tone-map decision.
-pub fn is_hdr_space(space_name: &str) -> bool {
-    let s = space_name.to_ascii_uppercase();
-    s.contains("HDR") || s.contains("2084") || s.contains("SCRgb") || s.contains("16040776")
-}
-
 /// Backdrop clear colour for the eye pass by environment mode (H8/H15
 /// fallback: solid theatre backdrops instead of modelled rooms, which
 /// keeps the desktop the only lit object and costs no layers).
@@ -78,31 +47,6 @@ pub fn env_clear(mode: u8) -> [f32; 4] {
         2 => [0.01, 0.02, 0.05, 1.0],
         _ => [0.0, 0.0, 0.0, 1.0],
     }
-}
-
-/// Gamma-correct one linear sample (H17 display math, used by the
-/// fallback CPU paths; the swapchain pipeline handles the common case).
-pub fn gamma_correct(x: f32, gamma: f32) -> f32 {
-    if !x.is_finite() {
-        return 0.0;
-    }
-    let g = if gamma.is_finite() && gamma > 0.1 { gamma } else { 2.2 };
-    x.clamp(0.0, 1.0).powf(1.0 / g)
-}
-
-/// Parse the stored-hosts file into displayable host addresses (H12).
-/// Secrets are never returned: the UI lists hosts, not keys. Lines are
-/// `host=<addr>;secret=<hex>`; malformed lines are skipped.
-pub fn stored_host_names(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        if let Some(host) = framedesktop_protocol::control_get(line.trim(), "host") {
-            if !host.is_empty() && !out.iter().any(|h| h == host) {
-                out.push(host.to_string());
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -140,39 +84,9 @@ mod tests {
     }
 
     #[test]
-    fn recommended_desktop_matches_panel_footprint() {
-        // 80 degrees at ~20 px/deg -> ~1600 px wide, 16-aligned.
-        let (w, h) = recommended_desktop(80.0, 20.0, 21.0 / 9.0);
-        assert_eq!(w % 16, 0);
-        assert!((1500..=1700).contains(&w), "width {w}");
-        assert!(h < w);
-        let (w2, _) = recommended_desktop(80.0, 0.0, 0.0);
-        assert!(w2 > 0);
-    }
-
-    #[test]
-    fn tonemap_and_hdr_detection() {
-        assert_eq!(tonemap_reinhard(0.0), 0.0);
-        assert!((tonemap_reinhard(1.0) - 0.5).abs() < 1e-6);
-        assert!(tonemap_reinhard(9.0) > 0.89 && tonemap_reinhard(9.0) < 1.0);
-        assert!(is_hdr_space("HDR10 / 2084"));
-        assert!(!is_hdr_space("RGB_FULL_G22_NONE_P709"));
-    }
-
-    #[test]
-    fn env_and_gamma_math() {
+    fn env_clear_colors() {
         assert_eq!(env_clear(0), [0.0, 0.0, 0.0, 1.0]);
         assert_ne!(env_clear(1), env_clear(2));
         assert_eq!(env_clear(99), env_clear(0), "unknown mode is the void");
-        assert!((gamma_correct(0.25, 2.0) - 0.5).abs() < 1e-6);
-        assert_eq!(gamma_correct(-1.0, 2.2), 0.0);
-    }
-
-    #[test]
-    fn stored_hosts_list_never_leaks_secrets() {
-        let text = "host=10.0.0.1:27500;secret=abcd\nhost=10.0.0.2:27500;secret=ef01\nhost=10.0.0.1:27500;secret=abcd\ngarbage\n";
-        let names = stored_host_names(text);
-        assert_eq!(names, ["10.0.0.1:27500", "10.0.0.2:27500"]);
-        assert!(names.iter().all(|n| !n.contains("secret") && !n.contains("abcd")));
     }
 }

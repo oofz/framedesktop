@@ -1,42 +1,18 @@
-#![allow(unused_imports)]
-use std::ffi::{CStr, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-use anyhow::{bail, Context, Result};
-use framedesktop_protocol::{Button, MouseMove, BUTTON_LEFT};
-use openvr_sys as sys;
-use windows::core::{Interface, PCSTR};
-use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-use windows::Win32::Graphics::Direct3D::ID3DBlob;
-use windows::Win32::Graphics::Direct3D::ID3DInclude;
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT,
-    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
-};
-
-use crate::capture::{Capture, CursorFrame};
-use crate::input::{apply_button, apply_mouse, desktop_point, MonitorRect};
 use framedesktop_protocol::screen::grip_stick_width;
+use openvr_sys as sys;
 
-use crate::scene_menu::{format_compact, MenuUpdate, Sample, SceneMenu, ToolMotion, WIDTH_MAX, WIDTH_MIN};
+use crate::scene_menu::{SceneMenu, WIDTH_MAX, WIDTH_MIN};
 use crate::scene_panel::{
-    controller_forward, degrees_from_metres, grip_place, hand_span, menu_hit_uv, menu_indices, menu_sheet_mesh,
-    model_matrix, placement_delta, panel_hit_uv, panel_mesh, ray_hit_panel, reveal_band_hit, tool_hit, tool_icons,
-    width_from_hand_span, width_metres, GripGrab, HandSample, PanelRay, PanelTarget, PanelVertex, RayHit, Tool,
+    degrees_from_metres, grip_place, hand_span, ray_hit_panel, width_from_hand_span, width_metres,
+    GripGrab, PanelRay, PanelTarget, RayHit,
 };
-use crate::scene_screens::{self, ScreenPose};
-
-use super::math::*;
-use super::{APP_KEY, EYE_MAX_AXIS, ExtraScreen, FAR_M, GripFollow, MeshKey, NEAR_M};
+use crate::scene_screens::ScreenPose;
 
 use super::beam::*;
 use super::hands::*;
 use super::panel_metres;
 use super::session::*;
+use super::{ExtraScreen, GripFollow};
 
 pub(super) fn panel_target(px_w: u32, px_h: u32, menu: &SceneMenu) -> PanelTarget {
     let (width_m, panel_height_m) = panel_metres(px_w, px_h, menu);
@@ -177,8 +153,6 @@ pub(super) fn grab_from_ray(target: PanelTarget, ray: PanelRay, hand_yaw: f32) -
 
 pub(super) fn grip_from_hit(target: PanelTarget, origin: [f32; 3], hit: RayHit, hand_yaw: f32) -> GripGrab {
     GripGrab {
-        local_x: hit.local_x,
-        local_y: hit.local_y,
         along: hit.along,
         origin,
         x_m: target.x_m,

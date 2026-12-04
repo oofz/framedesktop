@@ -44,6 +44,7 @@ const STEP_X100: u32 = 5;
 
 /// Bitrate to give the encoder so each frame gets `bitrate / sent_fps`,
 /// between 1 and 1.6 times `bitrate / target_fps`.
+#[cfg(test)]
 pub fn encoder_bitrate(bitrate: u32, target_fps: u32, sent_fps: u32) -> u32 {
     bitrate_for_stretch(bitrate, rate_stretch_x100(target_fps, sent_fps))
 }

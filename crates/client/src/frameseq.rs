@@ -468,17 +468,6 @@ pub fn parse_recovery(text: &str) -> Option<(HostRecovery, Option<u32>)> {
     Some((mode, frame))
 }
 
-/// Latest-wins selection for a burst of decoded frames waiting to be
-/// presented: only the newest (highest id) is worth showing; the rest
-/// are stale by definition. Returns the kept id (if any) and how many
-/// were dropped.
-pub fn latest_only(ids: &[u32]) -> (Option<u32>, u64) {
-    match ids.iter().max() {
-        Some(max) => (Some(*max), ids.len() as u64 - 1),
-        None => (None, 0),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,17 +510,6 @@ mod tests {
         // A fresh keyframe resynchronises.
         assert_eq!(seq.offer(9, true, 900, 40), vec![9]);
         assert_eq!(seq.offer(10, false, 1000, 41), vec![10]);
-    }
-
-    #[test]
-    fn stall_then_burst_decodes_only_the_newest() {
-        // The decoder stalls, then a burst of decoded frames is waiting:
-        // presenting anything but the newest would show old video.
-        let (kept, dropped) = latest_only(&[41, 42, 43, 44, 45]);
-        assert_eq!(kept, Some(45));
-        assert_eq!(dropped, 4);
-        assert_eq!(latest_only(&[]), (None, 0));
-        assert_eq!(latest_only(&[7]), (Some(7), 0));
     }
 
     #[test]

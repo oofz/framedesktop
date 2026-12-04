@@ -5,10 +5,9 @@
 //! sections of 48 dp rows, and the Reset layout button row.
 
 use crate::ui::SettingsRow;
-pub use super::sheet_ui::{
-    back_band, reset_band, track_position, track_position_clamped, Band, CONTENT_X, ROW_DP, SEGMENT_SPAN, SHEET_DP_W,
-    TRACK_SPAN,
-};
+#[cfg(test)]
+pub use super::sheet_ui::{CONTENT_X, ROW_DP, TRACK_SPAN};
+pub use super::sheet_ui::{back_band, reset_band, track_position, track_position_clamped, Band, SEGMENT_SPAN, SHEET_DP_W};
 
 pub struct Section {
     pub title: &'static str,
@@ -39,6 +38,7 @@ pub const SECTION_COUNTS: [usize; 4] = [
 pub const SHEET_DP_H: f32 = super::sheet_ui::sheet_height_dp(&SECTION_COUNTS);
 
 /// Band of the title above section `index`.
+#[cfg(test)]
 pub fn header_band(index: usize) -> Band {
     super::sheet_ui::header_band(&SECTION_COUNTS, index)
 }

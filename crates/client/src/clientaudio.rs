@@ -44,8 +44,6 @@ mod micecho;
 mod miceq;
 #[path = "micpipe.rs"]
 mod micpipe;
-#[path = "micptt.rs"]
-mod micptt;
 #[path = "sinkfollow.rs"]
 mod sinkfollow;
 #[cfg(target_os = "linux")]
@@ -54,8 +52,6 @@ mod sinkwatch;
 
 #[allow(unused_imports)]
 pub use micecho::set_mic_echo;
-#[allow(unused_imports)]
-pub use micptt::{PttAction, PttGate};
 
 const PA_SAMPLE_S16LE: c_int = 3;
 const PA_STREAM_PLAYBACK: c_int = 1;
@@ -129,7 +125,6 @@ type PaSimpleNew = unsafe extern "C" fn(
 ) -> *mut c_void;
 type PaSimpleWrite = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
 type PaSimpleRead = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int;
-type PaSimpleFlush = unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int;
 type PaSimpleFree = unsafe extern "C" fn(*mut c_void);
 type PaSimpleDrain = unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int;
 
@@ -137,7 +132,6 @@ struct Pulse {
     handle: *mut c_void,
     write: Option<PaSimpleWrite>,
     read: Option<PaSimpleRead>,
-    flush: Option<PaSimpleFlush>,
     drain: Option<PaSimpleDrain>,
     free: PaSimpleFree,
     /// Set once `free` has run, so Drop does not free the handle twice.
@@ -182,10 +176,6 @@ fn load_stream(
             let ptr = sym("pa_simple_read");
             if ptr.is_null() { None } else { Some(std::mem::transmute(ptr)) }
         };
-        let flush: Option<PaSimpleFlush> = {
-            let ptr = sym("pa_simple_flush");
-            if ptr.is_null() { None } else { Some(std::mem::transmute(ptr)) }
-        };
         let drain: Option<PaSimpleDrain> = {
             let ptr = sym("pa_simple_drain");
             if ptr.is_null() { None } else { Some(std::mem::transmute(ptr)) }
@@ -208,7 +198,7 @@ fn load_stream(
             log_action(format!("audio stream open failed code={err}"));
             return None;
         }
-        Some(Pulse { handle, write, read, flush, drain, free, closed: false })
+        Some(Pulse { handle, write, read, drain, free, closed: false })
     }
 }
 
@@ -242,15 +232,6 @@ impl Pulse {
                 read(self.handle, buf.as_mut_ptr() as *mut c_void, buf.len(), &mut err) == 0
             },
             None => false,
-        }
-    }
-
-    fn flush(&self) {
-        if let Some(flush) = self.flush {
-            unsafe {
-                let mut err: c_int = 0;
-                flush(self.handle, &mut err);
-            }
         }
     }
 

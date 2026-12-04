@@ -1,27 +1,20 @@
-#![allow(unused_imports)]
-
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, OnceLock};
+use std::sync::Mutex;
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    AddFontMemResourceEx, BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
-    DrawTextW, Ellipse, EndPaint, FillRect, GetStockObject, HOLLOW_BRUSH, LineTo, MoveToEx, NULL_PEN, PS_SOLID, Rectangle,
-    RedrawWindow, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, FW_MEDIUM, FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, OPAQUE, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, TRANSPARENT,
+    BeginPaint, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    GetStockObject, LineTo, MoveToEx, Rectangle, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    SetWindowRgn, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT,
+    HGDIOBJ, HOLLOW_BRUSH, NULL_PEN, PAINTSTRUCT, TRANSPARENT,
 };
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCSTR, PCWSTR};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::core::PCWSTR;
 
-use crate::control::ControlHub;
-use crate::net::DEFAULT_BIND;
-
-use super::*;
 use super::widgets::*;
+use super::*;
 
 pub(crate) struct DropMenu {
     pub(crate) hwnd: usize,
@@ -94,18 +87,6 @@ pub(crate) fn mark_menu_pressed() {
 
 pub(crate) fn menu_pressed() -> bool {
     DROP.lock().ok().and_then(|slot| slot.as_ref().map(|menu| menu.pressed)).unwrap_or(false)
-}
-
-pub(crate) fn mark_action_pressed() {
-    if let Ok(mut slot) = ACTION.lock() {
-        if let Some(menu) = slot.as_mut() {
-            menu.pressed = true;
-        }
-    }
-}
-
-pub(crate) fn action_pressed() -> bool {
-    ACTION.lock().ok().and_then(|slot| slot.as_ref().map(|menu| menu.pressed)).unwrap_or(false)
 }
 
 pub(crate) fn install_field(hwnd: HWND) {
@@ -556,280 +537,6 @@ pub(crate) fn paint_menu(hwnd: HWND, dc: HDC) {
                 &mut item,
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
-        }
-        let old_pen = SelectObject(dc, HGDIOBJ(colors().outline_pen as *mut core::ffi::c_void));
-        let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-        let _ = Rectangle(dc, client.left, client.top, client.right, client.bottom);
-        let _ = SelectObject(dc, old_brush);
-        let _ = SelectObject(dc, old_pen);
-        if !old.0.is_null() {
-            let _ = SelectObject(dc, old);
-        }
-    }
-}
-
-pub struct ActionRow {
-    pub label: String,
-    pub id: usize,
-    pub enabled: bool,
-}
-
-pub(crate) struct ActionMenu {
-    pub(crate) hwnd: usize,
-    pub(crate) owner: usize,
-    pub(crate) hover: i32,
-    pub(crate) row_h: i32,
-    pub(crate) pressed: bool,
-    pub(crate) rows: Vec<ActionRow>,
-}
-
-pub(crate) static ACTION: Mutex<Option<ActionMenu>> = Mutex::new(None);
-
-pub fn show_action_menu(owner: HWND, x: i32, y: i32, rows: Vec<ActionRow>) {
-    if rows.is_empty() {
-        return;
-    }
-    hide_menu();
-    hide_action_menu();
-    let dpi = unsafe { GetDpiForWindow(owner).max(96) };
-    let row_h = px(dpi, FIELD_H).max(1);
-    let width = px(dpi, FIELD_W).max(1);
-    let height = row_h * rows.len() as i32;
-    let (x, y) = place_menu(RECT { left: x, top: y, right: x, bottom: y }, height, dpi);
-    let hwnd = action_hwnd();
-    if hwnd.0.is_null() {
-        return;
-    }
-    if let Ok(mut slot) = ACTION.lock() {
-        if let Some(menu) = slot.as_mut() {
-            menu.owner = hwnd_bits(owner);
-            menu.hover = -1;
-            menu.row_h = row_h;
-            menu.pressed = false;
-            menu.rows = rows;
-        }
-    }
-    unsafe {
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let diameter = px(dpi, m3::SHAPE_XS) * 2;
-        let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
-        if !rgn.is_invalid() {
-            let _ = SetWindowRgn(hwnd, Some(rgn), true);
-        }
-        let _ = SetCapture(hwnd);
-        take_foreground(hwnd);
-        let _ = InvalidateRect(hwnd, std::ptr::null(), 1);
-    }
-}
-
-pub(crate) fn hide_action_menu() {
-    let hwnd = {
-        let Ok(mut slot) = ACTION.lock() else { return };
-        let Some(menu) = slot.as_mut() else { return };
-        menu.owner = 0;
-        menu.rows.clear();
-        menu.hwnd
-    };
-    if hwnd == 0 {
-        return;
-    }
-    unsafe {
-        let _ = ShowWindow(hwnd_of(hwnd), SW_HIDE);
-        let _ = ReleaseCapture();
-    }
-}
-
-pub(crate) fn action_hwnd() -> HWND {
-    if let Ok(slot) = ACTION.lock() {
-        if let Some(menu) = slot.as_ref() {
-            if menu.hwnd != 0 {
-                return hwnd_of(menu.hwnd);
-            }
-        }
-    }
-    ensure_action_class();
-    let name = crate::hostsys::wide("FdAction");
-    let empty = [0u16];
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            PCWSTR(name.as_ptr()),
-            PCWSTR(empty.as_ptr()),
-            WINDOW_STYLE(WS_POPUP.0 | WS_CLIPSIBLINGS.0),
-            0,
-            0,
-            10,
-            10,
-            None,
-            None,
-            None,
-            None,
-        )
-    };
-    let Ok(hwnd) = hwnd else { return null_hwnd() };
-    if let Ok(mut slot) = ACTION.lock() {
-        *slot = Some(ActionMenu { hwnd: hwnd_bits(hwnd), owner: 0, hover: -1, row_h: 1, pressed: false, rows: Vec::new() });
-    }
-    hwnd
-}
-
-pub(crate) fn ensure_action_class() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let name = crate::hostsys::wide("FdAction");
-        let instance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
-        let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
-        let class = WNDCLASSW {
-            style: CS_DROPSHADOW | CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(action_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: HINSTANCE(instance.0),
-            hIcon: HICON::default(),
-            hCursor: cursor,
-            hbrBackground: brush(colors().field),
-            lpszMenuName: PCWSTR::null(),
-            lpszClassName: PCWSTR(name.as_ptr()),
-        };
-        unsafe {
-            let _ = RegisterClassW(&class);
-        }
-    });
-}
-
-pub(crate) unsafe extern "system" fn action_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_ERASEBKGND {
-        let dc = HDC(wparam.0 as *mut core::ffi::c_void);
-        let mut rect = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rect);
-        let _ = FillRect(dc, &rect, brush(colors().field));
-        return LRESULT(1);
-    }
-    if msg == WM_PAINT {
-        let mut paint = PAINTSTRUCT::default();
-        let dc = BeginPaint(hwnd, &mut paint);
-        paint_action_menu(hwnd, dc);
-        let _ = EndPaint(hwnd, &paint);
-        return LRESULT(0);
-    }
-    if msg == WM_MOUSEMOVE {
-        move_action_hover(signed_word(lparam.0, true));
-        return LRESULT(0);
-    }
-    if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN {
-        mark_action_pressed();
-        return LRESULT(0);
-    }
-    if msg == WM_LBUTTONUP || msg == WM_RBUTTONUP {
-        if action_pressed() {
-            pick_action(hwnd, signed_word(lparam.0, false), signed_word(lparam.0, true));
-        }
-        return LRESULT(0);
-    }
-    if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE_KEY as usize {
-        hide_action_menu();
-        return LRESULT(0);
-    }
-    if msg == WM_MOUSEACTIVATE {
-        return LRESULT(MA_NOACTIVATE as isize);
-    }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
-}
-
-pub(crate) fn move_action_hover(y: i32) {
-    let hwnd = {
-        let Ok(mut slot) = ACTION.lock() else { return };
-        let Some(menu) = slot.as_mut() else { return };
-        if menu.row_h <= 0 {
-            return;
-        }
-        let hover = y / menu.row_h;
-        let enabled = menu.rows.get(hover as usize).is_some_and(|row| row.enabled);
-        if enabled && menu.hover != hover {
-            menu.hover = hover;
-            menu.hwnd
-        } else {
-            return;
-        }
-    };
-    unsafe {
-        let _ = InvalidateRect(hwnd_of(hwnd), std::ptr::null(), 0);
-    }
-}
-
-pub(crate) fn pick_action(hwnd: HWND, x: i32, y: i32) {
-    let mut client = RECT::default();
-    unsafe {
-        let _ = GetClientRect(hwnd, &mut client);
-    }
-    let inside = x >= 0 && y >= 0 && x < client.right && y < client.bottom;
-    let choice = {
-        let Ok(slot) = ACTION.lock() else {
-            hide_action_menu();
-            return;
-        };
-        let Some(menu) = slot.as_ref() else {
-            hide_action_menu();
-            return;
-        };
-        let index = if menu.row_h > 0 { y / menu.row_h } else { -1 };
-        let row = menu.rows.get(index as usize);
-        if inside && row.is_some_and(|row| row.enabled) {
-            Some((hwnd_of(menu.owner), row.unwrap().id))
-        } else {
-            None
-        }
-    };
-    hide_action_menu();
-    if let Some((owner, id)) = choice {
-        if !owner.0.is_null() {
-            unsafe {
-                let _ = PostMessageW(Some(owner), WM_COMMAND, WPARAM(id & 0xffff), LPARAM(0));
-            }
-        }
-    }
-}
-
-pub(crate) fn paint_action_menu(hwnd: HWND, dc: HDC) {
-    let pal = m3::current();
-    let snapshot = {
-        let Ok(slot) = ACTION.lock() else { return };
-        let Some(menu) = slot.as_ref() else { return };
-        (menu.row_h, menu.hover, menu.rows.iter().map(|row| (row.label.clone(), row.enabled)).collect::<Vec<_>>())
-    };
-    let (row_h, hover, rows) = snapshot;
-    if row_h <= 0 {
-        return;
-    }
-    unsafe {
-        let mut client = RECT::default();
-        let _ = GetClientRect(hwnd, &mut client);
-        let _ = FillRect(dc, &client, brush(colors().field));
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let font = font_handle(|fonts| fonts.body);
-        let old = if font.0.is_null() { HGDIOBJ::default() } else { SelectObject(dc, HGDIOBJ(font.0)) };
-        let _ = SetBkMode(dc, TRANSPARENT);
-        for (index, (label, enabled)) in rows.iter().enumerate() {
-            let mut item = RECT {
-                left: 0,
-                top: index as i32 * row_h,
-                right: client.right,
-                bottom: (index as i32 + 1) * row_h,
-            };
-            if *enabled && hover == index as i32 {
-                let tint = CreateSolidBrush(COLORREF(m3::state_layer(pal.surface_container_high, pal.on_surface, m3::State::Hover)));
-                let _ = FillRect(dc, &item, tint);
-                let _ = DeleteObject(HGDIOBJ(tint.0));
-            }
-            let color = if *enabled { pal.on_surface } else { m3::mix(pal.surface_container_high, pal.on_surface, m3::DISABLED_CONTENT) };
-            let _ = SetTextColor(dc, COLORREF(color));
-            let mut wide: Vec<u16> = label.encode_utf16().collect();
-            let pad = px(dpi, PAD);
-            item.left += pad;
-            item.right -= pad;
-            if !wide.is_empty() {
-                let _ = DrawTextW(dc, &mut wide, &mut item, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-            }
         }
         let old_pen = SelectObject(dc, HGDIOBJ(colors().outline_pen as *mut core::ffi::c_void));
         let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));

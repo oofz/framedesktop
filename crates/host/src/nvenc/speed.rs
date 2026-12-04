@@ -33,14 +33,12 @@ pub enum RecoveryMode {
 /// `RecoveryMode`. The caller drops `recover_at - 1` from the decoder input to
 /// model the loss, then measures how the picture recovers.
 pub struct RecoveryRun {
-    pub label: String,
     pub units: Vec<Vec<u8>>,
     pub size: Vec<usize>,
     pub qp: Vec<u32>,
     pub intra_mb: Vec<u32>,
     pub inter_mb: Vec<u32>,
     pub encode_ms: Vec<f64>,
-    pub recover_at: usize,
 }
 
 /// Encodes `frames` serially (one keyframe, then P frames), coding the frame at
@@ -78,14 +76,12 @@ pub fn encode_recovery_run(
     std::thread::sleep(Duration::from_millis(300));
     let mut session = Session::open_input(&device, codec, width, height, fps, bitrate, &surfaces, ffi::BUFFER_FORMAT_NV12)?;
     let mut run = RecoveryRun {
-        label: session.label.clone(),
         units: Vec::with_capacity(frames.len()),
         size: Vec::new(),
         qp: Vec::new(),
         intra_mb: Vec::new(),
         inter_mb: Vec::new(),
         encode_ms: Vec::new(),
-        recover_at,
     };
     for index in 0..frames.len() {
         let at = Instant::now();

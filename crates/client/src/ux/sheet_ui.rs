@@ -16,6 +16,7 @@ pub const HEADER_DP: f32 = 28.0;
 pub const ROW_DP: f32 = 48.0;
 pub const RESET_ROW_DP: f32 = 56.0;
 pub const BOTTOM_DP: f32 = 8.0;
+#[cfg(any(windows, test))]
 pub const THEME_CARD_DP: f32 = 56.0;
 
 /// Slider tracks span these fractions of the sheet width.
@@ -89,12 +90,14 @@ pub fn top_action_rect() -> (f32, f32, f32, f32) {
     (SHEET_DP_W - 16.0 - w, (TOP_BAR_DP - h) * 0.5, w, h)
 }
 
+#[cfg(any(windows, test))]
 pub fn point_in_top_action(x_dp: f32, y_dp: f32) -> bool {
     let (rx, ry, rw, rh) = top_action_rect();
     x_dp >= rx - 4.0 && x_dp <= rx + rw + 4.0 && y_dp >= ry - 4.0 && y_dp <= ry + rh + 4.0
 }
 
 /// Band of theme card `index` on the Themes page, in dp from the top.
+#[cfg(any(windows, test))]
 pub fn theme_card_band(index: usize) -> Band {
     Band { top: TOP_BAR_DP + HEADER_DP + index as f32 * THEME_CARD_DP, height: THEME_CARD_DP }
 }
@@ -154,6 +157,7 @@ pub struct SheetView<'a> {
     pub reset: ActionState,
 }
 
+#[cfg(any(windows, test))]
 pub struct ThemeCard<'a> {
     pub label: &'a str,
     pub swatch: m3::Rgb,
@@ -163,6 +167,7 @@ pub struct ThemeCard<'a> {
     pub pressed: bool,
 }
 
+#[cfg(any(windows, test))]
 pub struct ThemesView<'a> {
     pub back: ActionState,
     pub cards: Vec<ThemeCard<'a>>,
@@ -276,6 +281,7 @@ pub fn render_sheet(p: &mut Painter, view: &SheetView<'_>) {
     }
 }
 
+#[cfg(any(windows, test))]
 pub fn render_themes(p: &mut Painter, view: &ThemesView<'_>) {
     let pal = p.palette;
     let w = SHEET_DP_W;

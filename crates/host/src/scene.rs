@@ -17,11 +17,13 @@ use crate::scene_screens::ScreenPose;
 
 mod beam;
 mod draw;
+mod extras;
 mod gpu;
 mod grips;
 mod hands;
 mod icons;
 mod math;
+mod models;
 mod pointer;
 mod session;
 mod shaders;
@@ -31,11 +33,14 @@ mod sky_preview;
 
 use beam::*;
 use draw::*;
+use extras::{reconcile_screens, store_screens};
 use gpu::*;
 use grips::*;
 use hands::*;
 use icons::*;
+#[cfg(test)]
 use math::*;
+use models::{poll_render_model, ModelCache};
 use pointer::*;
 pub use session::manifest_json;
 use session::*;

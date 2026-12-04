@@ -1,6 +1,7 @@
 //! The settings sheet (the B menu) in the sheet region, delegating its
 //! layout and Material 3 raster to the shared `sheet_ui` module.
 
+#[cfg(test)]
 use super::m3;
 use super::paint::Painter;
 use super::sheet_layout::SECTIONS;
@@ -16,6 +17,7 @@ fn codec_from_slider(_index: f32) -> u8 {
 }
 
 /// Rows rest on this container; the sheet behind them is the surface.
+#[cfg(test)]
 pub const ROW_REST: m3::Rgb = m3::SURFACE_CONTAINER;
 
 pub fn quality_name(preset: u8) -> &'static str {

@@ -1,11 +1,11 @@
 //! The menu bar under the screen and the placement tools above it.
 
 use super::icons::ToolGlyph;
-use super::m3;
 use super::paint::Painter;
 use crate::settings::ClientSettings;
 use crate::ui::{Hit, LayoutTool, MenuItem, UiModel};
 
+#[cfg(test)]
 pub use super::toolstrip::{indicator_origin, TOOLS_REST};
 
 /// Title and optional value for a bar item.

@@ -1,44 +1,30 @@
-#![allow(unused_imports)]
-use std::ffi::{CStr, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+//! Controller laser routing, One-Euro aim smoothing, click stabilization,
+//! physical mouse yield/reclaim, and tool-strip hold stepping.
+
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
 use framedesktop_protocol::{Button, MouseMove, Wheel, BUTTON_LEFT};
-use openvr_sys as sys;
-use windows::core::{Interface, PCSTR};
-use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-use windows::Win32::Graphics::Direct3D::ID3DBlob;
-use windows::Win32::Graphics::Direct3D::ID3DInclude;
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT,
-    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
-};
 
-use crate::capture::{Capture, CursorFrame};
+use crate::capture::Capture;
 use crate::input::{apply_button, apply_mouse, apply_wheel, desktop_point, MonitorRect};
-use crate::scene_menu::{format_compact, MenuUpdate, Sample, SceneMenu, ToolMotion, WIDTH_MAX, WIDTH_MIN};
-use crate::scene_menu::{tool_gain, DISTANCE_TOOL_GAIN, HEIGHT_TOOL_GAIN, PAN_TOOL_GAIN_DEG};
-use crate::scene_panel::{
-    controller_forward, degrees_from_metres, grip_place, hand_span, menu_hit_uv, menu_indices, menu_sheet_mesh,
-    model_matrix, placement_delta, panel_hit_uv, panel_mesh, ray_hit_panel, reveal_band_hit, tool_hit, tool_icons,
-    width_from_hand_span, width_metres, GripGrab, HandSample, PanelRay, PanelTarget, PanelVertex, RayHit, Tool,
+use crate::scene_menu::{
+    tool_gain, MenuUpdate, SceneMenu, ToolMotion, DISTANCE_TOOL_GAIN, HEIGHT_TOOL_GAIN,
+    PAN_TOOL_GAIN_DEG,
 };
-use crate::scene_screens::{self, ScreenPose};
+use crate::scene_panel::{
+    degrees_from_metres, grip_place, menu_hit_uv, model_matrix, panel_hit_uv, placement_delta,
+    ray_hit_panel, reveal_band_hit, tool_hit, GripGrab, HandSample, PanelRay, Tool,
+};
+use crate::scene_screens;
 
-use super::math::*;
-use super::{APP_KEY, EYE_MAX_AXIS, ExtraScreen, FAR_M, GripFollow, MeshKey, NEAR_M};
-
-use super::beam::*;
-use super::gpu::*;
-use super::grips::*;
-use super::hands::*;
-use super::icons::*;
+use super::beam::HandAim;
+use super::extras::{closest_extra_point, extra_tool, raw_extra_hit};
+use super::grips::{extra_pixels, grab_from_ray, panel_target};
+use super::hands::aim_yaw;
+use super::icons::tool_code;
+use super::math::{local_ray, ray_point, sub3, unit3};
 use super::panel_metres;
-use super::session::*;
+use super::ExtraScreen;
 
 /// `menu_hit_uv` is top-left. `laser_hover` keeps overlay Y growing upward.
 pub(super) fn menu_laser_px(uv: (f32, f32)) -> (f32, f32) {
@@ -166,24 +152,6 @@ pub(super) struct ToolHold {
     /// The gain applies to the total, so speed alone does not change it.
     pub(super) travel: [f32; 3],
     pub(super) grip: Option<GripGrab>,
-}
-
-pub(super) struct ModelCache {
-    pub(super) meshes: Vec<RenderMesh>,
-    pub(super) noted: Vec<String>,
-}
-
-impl Default for ModelCache {
-    fn default() -> Self {
-        Self { meshes: Vec::new(), noted: Vec::new() }
-    }
-}
-
-pub(super) struct RenderMesh {
-    pub(super) name: String,
-    pub(super) vb: ID3D11Buffer,
-    pub(super) ib: ID3D11Buffer,
-    pub(super) count: u32,
 }
 
 pub(super) fn drive_pointers(
@@ -398,7 +366,11 @@ pub(super) fn drive_pointers(
     let mut mouse_h = px_h;
     let mut reach = [None; 2];
     if let Some((index, slot, px, along)) = closest_extra_point(extras, hands, &soft_dir) {
-        let primary_along = hands.iter().flatten().filter_map(|hand| plane_along(menu, px_w, px_h, hand)).fold(f32::INFINITY, f32::min);
+        let primary_along = hands
+            .iter()
+            .flatten()
+            .filter_map(|hand| plane_along(menu, px_w, px_h, hand))
+            .fold(f32::INFINITY, f32::min);
         if along < primary_along {
             if let Some(extra) = extras.get(index) {
                 if let Some(extra_capture) = extra.capture.as_ref() {
@@ -688,204 +660,6 @@ pub(super) fn release_pointer(pointer: &mut DeskPointer) {
     }
     if pointer.click.is_pinned() || pointer.click.is_dragging() {
         pointer.click.reset_press();
-    }
-}
-
-pub(super) fn poll_render_model(vr: &Vr, device: &ID3D11Device, cache: &mut ModelCache, name: &str) {
-    if cache.meshes.iter().any(|mesh| mesh.name == name) || vr.models.is_null() {
-        return;
-    }
-    let c_name = match CString::new(name) {
-        Ok(name) => name,
-        Err(_) => return,
-    };
-    unsafe {
-        let Some(load) = (*vr.models).LoadRenderModel_Async else { return };
-        let Some(free) = (*vr.models).FreeRenderModel else { return };
-        let mut ptr: *mut sys::RenderModel_t = std::ptr::null_mut();
-        let err = load(c_name.as_ptr() as *mut _, &mut ptr);
-        if err == sys::EVRRenderModelError_VRRenderModelError_Loading {
-            return;
-        }
-        if err != sys::EVRRenderModelError_VRRenderModelError_None || ptr.is_null() {
-            note_model(cache, name, format!("scene controller model {name} ({err})"));
-            return;
-        }
-        let copied = copy_render_model(&*ptr);
-        free(ptr);
-        let Some((verts, indices)) = copied else {
-            note_model(cache, name, format!("scene controller model {name} is empty"));
-            return;
-        };
-        match upload_render_mesh(device, name, &verts, &indices) {
-            Ok(mesh) => cache.meshes.push(mesh),
-            Err(err) => note_model(cache, name, format!("scene controller model {name}: {err:#}")),
-        }
-    }
-}
-
-pub(super) fn note_model(cache: &mut ModelCache, name: &str, message: String) {
-    if cache.noted.iter().any(|item| item == name) {
-        return;
-    }
-    cache.noted.push(name.to_string());
-    crate::devlog::error(message);
-}
-
-pub(super) fn copy_render_model(model: &sys::RenderModel_t) -> Option<(Vec<PanelVertex>, Vec<u32>)> {
-    if model.rVertexData.is_null() || model.rIndexData.is_null() || model.unVertexCount == 0 || model.unTriangleCount == 0 {
-        return None;
-    }
-    let verts = unsafe { std::slice::from_raw_parts(model.rVertexData, model.unVertexCount as usize) };
-    let index_count = model.unTriangleCount as usize * 3;
-    let indices = unsafe { std::slice::from_raw_parts(model.rIndexData, index_count) };
-    let gpu_verts = verts
-        .iter()
-        .map(|vert| PanelVertex { pos: vert.vPosition.v, uv: vert.rfTextureCoord })
-        .collect();
-    let gpu_idx = indices.iter().copied().map(u32::from).collect();
-    Some((gpu_verts, gpu_idx))
-}
-
-pub(super) fn upload_render_mesh(device: &ID3D11Device, name: &str, verts: &[PanelVertex], indices: &[u32]) -> Result<RenderMesh> {
-    let vb = static_buffer(device, D3D11_BIND_VERTEX_BUFFER.0 as u32, pod_bytes(verts))?;
-    let ib = static_buffer(device, D3D11_BIND_INDEX_BUFFER.0 as u32, pod_bytes(indices))?;
-    Ok(RenderMesh { name: name.to_string(), vb, ib, count: indices.len() as u32 })
-}
-
-pub(super) fn extra_model(extra: &ExtraScreen) -> Mat4 {
-    model_matrix(extra.pose.x_m, extra.pose.height, extra.pose.distance, extra.pose.tilt_deg, extra.pose.yaw_deg)
-}
-
-pub(super) fn extra_tool(extras: &[ExtraScreen], hand: &HandAim) -> Option<(usize, Tool)> {
-    let mut best: Option<(f32, usize, Tool)> = None;
-    for (index, extra) in extras.iter().enumerate() {
-        let (ew, eh) = extra_pixels(extra);
-        let (mw, mh) = quad_size(ew, eh, width_metres(extra.pose.distance, extra.pose.width_deg));
-        let (origin, dir) = local_ray(extra_model(extra), hand.origin, hand.dir);
-        let Some(tool) = tool_hit(origin, dir, mw, mh, extra.pose.distance) else { continue };
-        let along = ray_hit_panel(pose_target(&extra.pose, ew, eh), PanelRay { origin: hand.origin, dir: hand.dir })
-            .map(|hit| hit.along)
-            .unwrap_or(4.0);
-        if best.as_ref().is_none_or(|item| along < item.0) {
-            best = Some((along, index, tool));
-        }
-    }
-    best.map(|(_, index, tool)| (index, tool))
-}
-
-pub(super) fn extra_bar_hot(extra: &ExtraScreen, hands: &[Option<HandAim>; 2]) -> bool {
-    let (ew, eh) = extra_pixels(extra);
-    let (mw, mh) = quad_size(ew, eh, width_metres(extra.pose.distance, extra.pose.width_deg));
-    let model = extra_model(extra);
-    hands.iter().flatten().any(|hand| {
-        let (origin, dir) = local_ray(model, hand.origin, hand.dir);
-        reveal_band_hit(origin, dir, mw, mh) || tool_hit(origin, dir, mw, mh, extra.pose.distance).is_some()
-    })
-}
-
-fn raw_extra_hit(extras: &[ExtraScreen], hand: &HandAim) -> bool {
-    extras.iter().any(|extra| {
-        if extra.capture.is_none() {
-            return false;
-        }
-        let (ew, eh) = extra_pixels(extra);
-        let target = pose_target(&extra.pose, ew, eh);
-        ray_hit_panel(target, PanelRay { origin: hand.origin, dir: hand.dir }).is_some()
-    })
-}
-
-pub(super) fn closest_extra_point(
-    extras: &[ExtraScreen],
-    hands: &[Option<HandAim>; 2],
-    soft: &[Option<[f32; 3]>; 2],
-) -> Option<(usize, usize, (i32, i32), f32)> {
-    let mut best: Option<(usize, usize, (i32, i32), f32)> = None;
-    for (index, extra) in extras.iter().enumerate() {
-        if extra.capture.is_none() {
-            continue;
-        }
-        let (ew, eh) = extra_pixels(extra);
-        let target = pose_target(&extra.pose, ew, eh);
-        for (slot, hand) in hands.iter().enumerate() {
-            let Some(hand) = hand else { continue };
-            let dir = soft.get(slot).and_then(|dir| *dir).unwrap_or(hand.dir);
-            let Some(hit) = ray_hit_panel(target, PanelRay { origin: hand.origin, dir }) else { continue };
-            let px = local_to_px(hit, target.width_m, target.panel_height_m, ew, eh);
-            if best.as_ref().is_none_or(|item| hit.along < item.3) {
-                best = Some((index, slot, px, hit.along));
-            }
-        }
-    }
-    best
-}
-
-pub(super) fn local_to_px(hit: RayHit, width_m: f32, height_m: f32, px_w: u32, px_h: u32) -> (i32, i32) {
-    let u = (hit.local_x / width_m.max(1e-4) + 0.5).clamp(0.0, 1.0);
-    let v = (0.5 - hit.local_y / height_m.max(1e-4)).clamp(0.0, 1.0);
-    desktop_px((u, v), px_w, px_h)
-}
-
-pub(super) fn store_screens(settings: &mut crate::settings::Settings, extras: &[ExtraScreen]) {
-    let poses: Vec<ScreenPose> = extras.iter().map(|extra| extra.pose.clone()).collect();
-    let text = scene_screens::format_screens(&poses);
-    if let Ok(mut guard) = crate::state::SCENE_SCREENS.lock() {
-        *guard = text.clone();
-    }
-    if settings.get("scene_screens") != Some(text.as_str()) {
-        settings.set("scene_screens", &text);
-    }
-}
-
-pub(super) fn reconcile_screens(
-    extras: &mut Vec<ExtraScreen>,
-    settings: &mut crate::settings::Settings,
-    menu: &SceneMenu,
-    px_w: u32,
-    px_h: u32,
-    device: &ID3D11Device,
-    context: &ID3D11DeviceContext,
-    primary: usize,
-    seen: &mut u64,
-) {
-    let gen = crate::state::SCENE_SCREENS_GEN.load(Ordering::Relaxed);
-    let primary_clash = extras.iter().any(|extra| extra.pose.monitor == primary);
-    if gen == *seen && !primary_clash {
-        return;
-    }
-    *seen = gen;
-    let text = crate::state::SCENE_SCREENS
-        .lock()
-        .ok()
-        .map(|guard| guard.clone())
-        .filter(|text| !text.is_empty())
-        .or_else(|| settings.get("scene_screens").map(str::to_string))
-        .unwrap_or_default();
-    let mut poses = scene_screens::parse(&text);
-    let before = poses.len();
-    poses.retain(|pose| pose.monitor != primary);
-    let (primary_w, _) = panel_metres(px_w, px_h, menu);
-    let placed = scene_screens::place_unset(&mut poses, menu, primary_w);
-    let mut next = Vec::new();
-    for pose in poses {
-        if let Some(pos) = extras.iter().position(|extra| extra.pose.monitor == pose.monitor) {
-            let mut kept = extras.swap_remove(pos);
-            kept.pose = pose;
-            next.push(kept);
-            continue;
-        }
-        let capture = match crate::capture::open_shared(device, context, pose.monitor) {
-            Ok(capture) => Some(capture),
-            Err(err) => {
-                crate::devlog::error(format!("added screen {}: {err:#}", pose.monitor));
-                None
-            }
-        };
-        next.push(ExtraScreen { pose, capture, desktop: None });
-    }
-    *extras = next;
-    if placed || extras.len() != before {
-        store_screens(settings, extras);
     }
 }
 

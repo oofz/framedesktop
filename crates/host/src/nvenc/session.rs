@@ -27,7 +27,9 @@ pub struct Finished {
     pub avg_qp: u32,
     /// Intra and inter blocks (macroblocks for H.264, CTUs for HEVC) the encoder
     /// reported for this frame. Used to prove an intra wave spreads the refresh.
+    #[cfg(test)]
     pub intra_mb: u32,
+    #[cfg(test)]
     pub inter_mb: u32,
 }
 
@@ -300,7 +302,11 @@ impl Session {
         // before the encode so the next P avoids the lost references; the intra
         // wave and the IDR are picture flags.
         let recovery = std::mem::replace(&mut self.pending_recovery, super::recovery::Plan::None);
+        #[cfg(not(test))]
+        let idr = force_key;
+        #[cfg(test)]
         let mut idr = force_key;
+        #[cfg(test)]
         if let super::recovery::Plan::Invalidate = recovery {
             self.invalidate_recent();
         } else if let super::recovery::Plan::Idr = recovery {
@@ -407,7 +413,9 @@ impl Session {
                     captured_us: pending.captured_us,
                     submitted: pending.submitted,
                     avg_qp: lock.frame_avg_qp,
+                    #[cfg(test)]
                     intra_mb: lock.intra_mb_count,
+                    #[cfg(test)]
                     inter_mb: lock.inter_mb_count,
                 }))
             } else {
@@ -427,6 +435,7 @@ impl Session {
     /// Tells the encoder the reference frame with this input timestamp is no
     /// longer held by the client, so the next P frame will not predict from it.
     /// A no-op if the driver's table has no invalidate entry.
+    #[cfg(test)]
     pub fn invalidate(&self, timestamp: u64) -> Result<()> {
         match self.api.list.invalidate_ref_frames {
             Some(function) => check(unsafe { function(self.encoder, timestamp) }, "invalidate ref frames"),
@@ -434,13 +443,9 @@ impl Session {
         }
     }
 
-    /// Whether this driver exposes reference invalidation.
-    pub fn invalidate_available(&self) -> bool {
-        self.api.list.invalidate_ref_frames.is_some()
-    }
-
     /// Invalidates the most recent `n` encoded frames (their timestamps are their
     /// frame indices), so the next P references only older, still-held frames.
+    #[cfg(test)]
     pub fn invalidate_recent_n(&self, n: u32) -> Result<()> {
         let newest = self.frame_idx; // next frame's index; last encoded is newest-1
         for back in 1..=n {
@@ -450,6 +455,7 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(test)]
     fn invalidate_recent(&self) {
         let _ = self.invalidate_recent_n(super::recovery::DEFAULT_WAVE_FRAMES.min(self.frame_idx));
     }

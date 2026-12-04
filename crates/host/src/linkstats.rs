@@ -58,11 +58,6 @@ pub struct HeadsetSecond {
 }
 
 impl HeadsetSecond {
-    /// Frames out of the headset decoder in this second.
-    pub fn decoded_fps(&self) -> u32 {
-        self.frames_decoded
-    }
-
     pub fn loss_permille(&self) -> Option<u32> {
         let total = u64::from(self.shards_received) + u64::from(self.shards_lost);
         (total > 0).then(|| (u64::from(self.shards_lost) * 1000 / total) as u32)

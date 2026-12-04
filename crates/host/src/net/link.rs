@@ -37,7 +37,7 @@ pub enum HelloSeen {
 
 pub enum Opened {
     /// A fresh packet under the confirmed session.
-    Packet(u64, Packet),
+    Packet(Packet),
     /// The candidate's confirmation verified; it is now the confirmed session.
     Promoted,
     Replay(u64),
@@ -51,9 +51,16 @@ pub enum Opened {
 pub struct Link {
     pub active: Option<Keyed>,
     candidate: Option<Keyed>,
+    #[cfg(test)]
+    last_seq: u64,
 }
 
 impl Link {
+    #[cfg(test)]
+    pub fn last_seq(&self) -> u64 {
+        self.last_seq
+    }
+
     pub fn session(&self) -> Option<Session> {
         self.active.as_ref().map(|keyed| keyed.udp)
     }
@@ -113,7 +120,11 @@ impl Link {
                 if !active.replay.check_and_mark(seq) {
                     return Opened::Replay(seq);
                 }
-                return Opened::Packet(seq, packet);
+                #[cfg(test)]
+                {
+                    self.last_seq = seq;
+                }
+                return Opened::Packet(packet);
             }
         }
         let Some(candidate) = self.candidate.as_mut() else {

@@ -61,11 +61,6 @@ impl Face {
         self.cap_units * self.scale(px)
     }
 
-    /// Distance from the top of the em box to the baseline.
-    pub fn ascent(&self, px: f32) -> f32 {
-        self.font.ascent as f32 * self.scale(px)
-    }
-
     fn glyph_id(ch: char, font: &Font) -> usize {
         if ch.is_ascii() && (ch as u8) >= 32 { font.glyph_for(ch as u8) } else { font.glyph_for(b'?') }
     }
@@ -81,6 +76,7 @@ impl Face {
     }
 
     /// Advance of `text` at `px`, rounded up to whole pixels.
+    #[cfg(any(windows, test))]
     pub fn width(&self, text: &str, px: f32) -> i32 {
         self.width_f(text, px).ceil() as i32
     }
@@ -271,7 +267,6 @@ fn flatten(contour: &[Pt], scale: f32) -> Vec<(f32, f32)> {
 
 struct Font {
     units: u16,
-    ascent: i16,
     glyphs: Vec<RawGlyph>,
     advances: Vec<u16>,
     ascii: [usize; 128],
@@ -312,7 +307,6 @@ impl Font {
         );
         let units = u16(data, head.0 + 18);
         let loc_fmt = i16(data, head.0 + 50);
-        let ascent = i16(data, hhea.0 + 4);
         let metrics = u16(data, hhea.0 + 34) as usize;
         let nglyph = u16(data, maxp.0 + 4) as usize;
         let mut advances = Vec::with_capacity(nglyph);
@@ -349,7 +343,7 @@ impl Font {
         }
         let mut ascii = [0usize; 128];
         fill_ascii(data, cmap.0, &mut ascii);
-        Ok(Self { units, ascent, glyphs, advances, ascii })
+        Ok(Self { units, glyphs, advances, ascii })
     }
 
     fn glyph_for(&self, ch: u8) -> usize {

@@ -1,21 +1,40 @@
 //! HEVC through the Media Foundation hardware encoder found on this PC.
 //! Low latency, no B-frames, long edge already capped by capture, 60 fps, ~100 Mbps.
 
+mod bitstream;
+mod color;
+mod mf;
+mod still;
+
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
-use std::path::Path;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
-use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_UI4};
-use windows::core::{Interface, PWSTR};
+use windows::core::Interface;
 
 use crate::capture::Capture;
 use crate::devknob::dev_knob;
 use crate::encstages::StageClock;
+
+pub use bitstream::nal_types;
+pub(crate) use mf::vbv_frames;
+pub use mf::{available_hardware_codecs, vbv_bits};
+pub use still::write_decoded_png;
+
+use bitstream::finish_access_unit;
+use color::{bgra_to_nv12, conversion_error};
+use mf::{gpu_sample, next_event, open_mf, poll_event, pull_output, set_u32, set_vbv, wait_kind, MfSession};
+use still::{compare_stills, read_nv12, staging_texture};
+
+#[cfg(test)]
+use color::{bytes_mae, tight_planes};
+#[cfg(test)]
+use mf::{enum_mfts, memory_sample, output_format, output_profile, pull_2d, set_bool, video_type};
+#[cfg(test)]
+use still::{decode_picture, encode_frames, encode_still};
 
 #[derive(Clone)]
 pub struct EncodedFrame {
@@ -39,7 +58,6 @@ pub struct Encoder {
     pub codec: u8,
     pub fps: u32,
     pub bitrate: u32,
-    pub ltr_supported: bool,
     backend: Backend,
     /// NV12 surfaces: the encoder reads up to two while the next desktop
     /// frame is converted into another.
@@ -52,7 +70,8 @@ pub struct Encoder {
     video_context: ID3D11VideoContext,
     video_context1: Option<ID3D11VideoContext1>,
     processor: ID3D11VideoProcessor,
-    enumerator: ID3D11VideoProcessorEnumerator,
+    /// Kept alive alongside `processor` for D3D11 COM lifetime safety.
+    _enumerator: ID3D11VideoProcessorEnumerator,
     output_view: [ID3D11VideoProcessorOutputView; SURFACES],
     /// One input view for `owned_bgra`. Creating a new one every frame leaks
     /// it (`pInputSurface` is `ManuallyDrop`) and the device dies at 2^20 views.
@@ -62,7 +81,6 @@ pub struct Encoder {
     width: u32,
     height: u32,
     pts: i64,
-    hdr: bool,
     input_space: DXGI_COLOR_SPACE_TYPE,
     /// One conversion measurement per encoder, and only while `--dev` is on.
     probed: bool,
@@ -90,35 +108,6 @@ const NVENC_DEPTH: usize = 1;
 enum Backend {
     Mf(MfSession),
     Nvenc(crate::nvenc::Session),
-}
-
-struct MfSession {
-    transform: IMFTransform,
-    events: IMFMediaEventGenerator,
-    sequence_header: Vec<u8>,
-    need_input: bool,
-}
-
-impl Drop for MfSession {
-    fn drop(&mut self) {
-        shutdown_transform(&self.transform);
-    }
-}
-
-/// Hardware encoders are async transforms that keep their NVENC session
-/// until shut down, and GeForce cards allow only a few sessions at once.
-fn shutdown_transform(transform: &IMFTransform) {
-    if let Ok(shutdown) = transform.cast::<IMFShutdown>() {
-        let _ = unsafe { shutdown.Shutdown() };
-    }
-}
-
-struct ShutdownOnDrop(IMFTransform);
-
-impl Drop for ShutdownOnDrop {
-    fn drop(&mut self) {
-        shutdown_transform(&self.0);
-    }
 }
 
 /// The frame the encoder is working on. The encoder takes one at a time.
@@ -179,15 +168,15 @@ impl Encoder {
             } else {
                 None
             };
-            let (backend, name, ltr_supported, depth) = match direct {
+            let (backend, name, depth) = match direct {
                 Some(session) => {
                     let name = session.label.clone();
                     let depth = dev_knob("FRAME_DESKTOP_NV_DEPTH").map_or(NVENC_DEPTH, |depth| depth.clamp(1, 2) as usize);
-                    (Backend::Nvenc(session), name, false, depth)
+                    (Backend::Nvenc(session), name, depth)
                 }
                 None => {
-                    let (session, name, ltr) = open_mf(capture, codec, fps, initial_bitrate)?;
-                    (Backend::Mf(session), name, ltr, 1)
+                    let (session, name) = open_mf(capture, codec, fps, initial_bitrate)?;
+                    (Backend::Mf(session), name, 1)
                 }
             };
 
@@ -278,7 +267,6 @@ impl Encoder {
                 codec,
                 fps,
                 bitrate: initial_bitrate,
-                ltr_supported,
                 backend,
                 nv12,
                 owned_bgra,
@@ -289,7 +277,7 @@ impl Encoder {
                 video_context,
                 video_context1,
                 processor,
-                enumerator,
+                _enumerator: enumerator,
                 output_view,
                 input_view,
                 src_width: capture.width,
@@ -297,7 +285,6 @@ impl Encoder {
                 width,
                 height,
                 pts: 0,
-                hdr: capture.hdr,
                 input_space,
                 probed: false,
                 stages: StageClock::new(),
@@ -309,10 +296,6 @@ impl Encoder {
                 depth,
             })
         }
-    }
-
-    pub fn hdr(&self) -> bool {
-        self.hdr
     }
 
     /// Stamps the frame about to be encoded again with the current time, so
@@ -361,16 +344,15 @@ impl Encoder {
     /// client must not treat as a no-IDR recovery (including a forced IDR).
     fn recovery_mark(plan: crate::nvenc::RecoveryPlan) -> Option<u32> {
         match plan {
+            #[cfg(test)]
             crate::nvenc::RecoveryPlan::Invalidate => Some(0),
             crate::nvenc::RecoveryPlan::IntraWave(frames) => Some(frames.max(1)),
-            crate::nvenc::RecoveryPlan::None | crate::nvenc::RecoveryPlan::Idr => None,
+            crate::nvenc::RecoveryPlan::None => None,
+            #[cfg(test)]
+            crate::nvenc::RecoveryPlan::Idr => None,
         }
     }
 
-    /// `None` encodes the last converted frame again, so an idle desktop can still answer a keyframe request.
-    /// The PC cursor is never drawn into this stream: the client renders
-    /// it locally from the cursor shape/position messages, so it cannot
-    /// smear through the video or leave a compression trail.
     /// Converts a desktop frame into the NV12 surface the encoder is not
     /// reading. Under a game the copy and conversion wait about 4.5 ms for
     /// the GPU; doing them while the previous frame encodes hides that wait.
@@ -739,7 +721,6 @@ impl Encoder {
         Ok(())
     }
 
-
     fn cpu_nv12(&self, desktop: &ID3D11Texture2D, slot: usize) -> Result<()> {
         unsafe {
             self.context.CopyResource(&self.staging, desktop);
@@ -796,1084 +777,6 @@ fn release_manual<T>(slot: &mut std::mem::ManuallyDrop<Option<T>>) {
     )));
 }
 
-/// The Media Foundation encoder for the NV12 surfaces. Fallback when NVENC is off or missing.
-unsafe fn open_mf(capture: &Capture, codec: u8, fps: u32, initial_bitrate: u32) -> Result<(MfSession, String, bool)> {
-    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    MFStartup(MF_VERSION, MFSTARTUP_FULL).context("MFStartup")?;
-    let mut token = 0u32;
-    let mut manager = None;
-    MFCreateDXGIDeviceManager(&mut token, &mut manager).context("DXGI device manager")?;
-    let manager = manager.context("device manager")?;
-    let unknown: windows::core::IUnknown = capture.device.cast()?;
-    manager.ResetDevice(&unknown, token).context("ResetDevice")?;
-
-    let (transform, name) = activate_encoder(codec)?;
-    let ltr_supported = probe_codec_api(&transform);
-    let events: IMFMediaEventGenerator = transform.cast().context("encoder events")?;
-    // Built now so an error below drops it, which shuts the encoder down.
-    let mut session = MfSession { transform: transform.clone(), events, sequence_header: Vec::new(), need_input: false };
-    let attrs = transform.GetAttributes().context("encoder attributes")?;
-    if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
-        attrs
-            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
-            .context("async unlock")?;
-    }
-    attrs.SetUINT32(&MF_LOW_LATENCY, 1).ok();
-    transform
-        .ProcessMessage(
-            MFT_MESSAGE_SET_D3D_MANAGER,
-            Interface::as_raw(&manager) as usize,
-        )
-        .context("SET_D3D_MANAGER")?;
-    set_codec_api(&transform, initial_bitrate, fps);
-
-    let width = capture.enc_width;
-    let height = capture.enc_height;
-    let out_format = output_format(codec);
-    let out_type = video_type(out_format, width, height, true, fps)?;
-    // Full-range BT.709 end to end (Q2).
-    out_type.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, 1).ok();
-    transform
-        .SetOutputType(0, &out_type, 0)
-        .context("encoder output type")?;
-    let in_type = video_type(&MFVideoFormat_NV12, width, height, false, fps)?;
-    // NVIDIA's HEVC MFT rejects a bare NV12 input (0xC00D36B4) once the
-    // output type advertises full range. The input has to carry the
-    // same MFNominalRange_0_255 (1). Limited range (2) is rejected
-    // against this output. Stride, matrix, primaries, transfer, and
-    // aperture stay unset: that is the type the encoder offers back
-    // from GetInputAvailableType. Desktop Duplication is RGB, not
-    // NV12; the video processor still converts BGRA to full-range
-    // BT.709 NV12 before this type is used.
-    in_type
-        .SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, 1)
-        .context("NV12 nominal range")?;
-    transform
-        .SetInputType(0, &in_type, 0)
-        .context("NV12 input type")?;
-    session.sequence_header = read_sequence_header(&out_type);
-    transform
-        .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-        .ok();
-    transform
-        .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-        .ok();
-    Ok((session, name, ltr_supported))
-}
-
-pub fn write_decoded_png(bitstream: &[u8], width: u32, height: u32, path: &Path) -> Result<()> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
-        let decoders = enum_mfts(
-            MFT_CATEGORY_VIDEO_DECODER,
-            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-            &MFVideoFormat_HEVC,
-            &MFVideoFormat_NV12,
-        )?;
-        let mut last = String::from("no HEVC decoder");
-        for activate in &decoders {
-            let name = friendly(activate);
-            match decode_keyframe(activate, bitstream, width, height, &MFVideoFormat_HEVC) {
-                Ok((nv12, stride)) => {
-                    crate::devlog::action(format!(
-                        "decoded-back via {name} stride={stride} bytes={}",
-                        nv12.len()
-                    ));
-                    let rgb = nv12_to_rgb(&nv12, width, height, stride);
-                    return write_png(path, width, height, &rgb);
-                }
-                Err(err) => last = format!("{last} | {name}: {err:#}"),
-            }
-        }
-        anyhow::bail!(last)
-    }
-}
-
-fn decode_keyframe(
-    activate: &IMFActivate,
-    bitstream: &[u8],
-    width: u32,
-    height: u32,
-    format: &windows::core::GUID,
-) -> Result<(Vec<u8>, u32)> {
-    unsafe {
-        let decoder: IMFTransform = activate.ActivateObject().context("activate decoder")?;
-        let _shutdown = ShutdownOnDrop(decoder.clone());
-        let mut async_mft = false;
-        if let Ok(attrs) = decoder.GetAttributes() {
-            if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
-                attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).context("async unlock")?;
-                async_mft = true;
-            }
-        }
-        let in_type = video_type(format, width, height, false, 60)?;
-        decoder.SetInputType(0, &in_type, 0).context("decoder input")?;
-        let out_type = video_type(&MFVideoFormat_NV12, width, height, false, 60)?;
-        decoder.SetOutputType(0, &out_type, 0).context("decoder output")?;
-        decoder.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).ok();
-        decoder.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).ok();
-        let events = decoder.cast::<IMFMediaEventGenerator>().ok();
-        if let Some(events) = events.as_ref() {
-            if let Err(err) = wait_kind(events, METransformNeedInput.0 as u32) {
-                if !async_mft {
-                    let sample = memory_sample(bitstream, 0)?;
-                    sample.SetUINT32(&MFSampleExtension_CleanPoint, 1).ok();
-                    decoder.ProcessInput(0, &sample, 0).context("decoder input sample")?;
-                    let frame = take_decoded_frame(&decoder, width, height)
-                        .with_context(|| format!("async={async_mft} events: {err:#}"))?
-                        .context("decoder produced no frame")?;
-                    let stride = output_stride(&decoder, width, frame.len(), height);
-                    return Ok((frame, stride));
-                }
-            }
-        }
-        let sample = memory_sample(bitstream, 0)?;
-        sample.SetUINT32(&MFSampleExtension_CleanPoint, 1).ok();
-        decoder.ProcessInput(0, &sample, 0).context("decoder input sample")?;
-        let Some(events) = events.as_ref() else {
-            match take_decoded_frame(&decoder, width, height) {
-                Ok(Some(frame)) => {
-                    let stride = output_stride(&decoder, width, frame.len(), height);
-                    return Ok((frame, stride));
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    let text = format!("{err:#}");
-                    let needs_more = text.contains("0xC00D6D72") || text.contains("more input");
-                    if !needs_more {
-                        return Err(err);
-                    }
-                    let follow = memory_sample(bitstream, 10_000_000 / 60)?;
-                    follow.SetUINT32(&MFSampleExtension_CleanPoint, 0).ok();
-                    decoder.ProcessInput(0, &follow, 0).context("decoder follow-up sample")?;
-                }
-            }
-            decoder.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0).ok();
-            decoder.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).ok();
-            let frame = take_decoded_frame(&decoder, width, height)?.context("decoder produced no frame")?;
-            let stride = output_stride(&decoder, width, frame.len(), height);
-            return Ok((frame, stride));
-        };
-        let mut drained = false;
-        let mut kinds = Vec::new();
-        for _ in 0..12 {
-            let kind = next_event(events).context("decoder event")?;
-            kinds.push(kind);
-            if kind == METransformNeedInput.0 as u32 && !drained {
-                drained = true;
-                decoder.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0).ok();
-                decoder.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).ok();
-                continue;
-            }
-            if kind == METransformHaveOutput.0 as u32 {
-                match take_decoded_frame(&decoder, width, height) {
-                    Ok(Some(frame)) => {
-                    let stride = output_stride(&decoder, width, frame.len(), height);
-                    return Ok((frame, stride));
-                }
-                    Ok(None) => continue,
-                    Err(err) => {
-                        let text = format!("{err:#}");
-                        let needs_more = text.contains("0xC00D6D72") || text.contains("more input");
-                        if needs_more {
-                            continue;
-                        }
-                        return Err(err);
-                    }
-                }
-            }
-        }
-        anyhow::bail!("decoder produced no frame events={kinds:?}")
-    }
-}
-
-fn take_decoded_frame(decoder: &IMFTransform, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
-    let mut provide = width.saturating_mul(height).saturating_mul(3) / 2;
-    for _ in 0..4 {
-        let info = unsafe { decoder.GetOutputStreamInfo(0).unwrap_or(MFT_OUTPUT_STREAM_INFO::default()) };
-        let provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
-        let bytes = if provides { 0 } else { info.cbSize.max(provide) };
-        match pull_output(decoder, bytes) {
-            Ok((frame, _)) if frame.len() > 64 => return Ok(Some(frame)),
-            Ok(_) => return Ok(None),
-            Err(err) => {
-                let text = format!("{err:#}");
-                if text.contains("CopyDecodedFrame") {
-                    if let Ok((frame, _)) = pull_2d(decoder, width, height) {
-                        if frame.len() > 64 {
-                            return Ok(Some(frame));
-                        }
-                    }
-                }
-                let too_small = text.contains("0xC00D36B1") || text.contains("too small");
-                if too_small && !provides {
-                    let grown = info
-                        .cbSize
-                        .max(provide.saturating_mul(2))
-                        .max(width.saturating_mul(height).saturating_mul(2));
-                    if grown > provide {
-                        provide = grown;
-                        continue;
-                    }
-                }
-                return Err(err).context(format!(
-                    "decoder output cb={} flags={}",
-                    info.cbSize, info.dwFlags
-                ));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// Hardware encoders this PC can actually open. AV1 is included only when
-/// a hardware AV1 encoder is registered.
-pub fn available_hardware_codecs() -> Vec<u8> {
-    use framedesktop_protocol::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
-    let mut found = Vec::new();
-    if hardware_encoder_present(&MFVideoFormat_HEVC) {
-        found.push(CODEC_HEVC);
-    }
-    if hardware_encoder_present(&MFVideoFormat_H264) {
-        found.push(CODEC_H264);
-    }
-    if hardware_encoder_present(&MFVideoFormat_AV1) {
-        found.push(CODEC_AV1);
-    }
-    found
-}
-
-fn hardware_encoder_present(format: &windows::core::GUID) -> bool {
-    enum_mfts(
-        MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-        &MFVideoFormat_NV12,
-        format,
-    )
-    .map(|list| !list.is_empty())
-    .unwrap_or(false)
-}
-
-/// HEVC Main is 1. H.264 High is 100. AV1 Main is 0.
-fn output_profile(subtype: &windows::core::GUID) -> u32 {
-    if subtype == &MFVideoFormat_H264 {
-        100
-    } else if subtype == &MFVideoFormat_AV1 {
-        0
-    } else {
-        1
-    }
-}
-
-fn output_format(codec: u8) -> &'static windows::core::GUID {
-    use framedesktop_protocol::{CODEC_AV1, CODEC_H264};
-    if codec == CODEC_H264 {
-        &MFVideoFormat_H264
-    } else if codec == CODEC_AV1 {
-        &MFVideoFormat_AV1
-    } else {
-        &MFVideoFormat_HEVC
-    }
-}
-
-fn activate_encoder(codec: u8) -> Result<(IMFTransform, String)> {
-    use framedesktop_protocol::{CODEC_AV1, CODEC_H264};
-    let (format, want) = if codec == CODEC_H264 {
-        (&MFVideoFormat_H264, "NVIDIA H.264")
-    } else if codec == CODEC_AV1 {
-        (&MFVideoFormat_AV1, "AV1")
-    } else {
-        (&MFVideoFormat_HEVC, "NVIDIA HEVC")
-    };
-    let activates = enum_mfts(
-        MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-        &MFVideoFormat_NV12,
-        format,
-    )?;
-    if activates.is_empty() {
-        anyhow::bail!("no Media Foundation encoder for codec {codec}");
-    }
-    let mut chosen = 0usize;
-    let mut names = Vec::new();
-    for (index, activate) in activates.iter().enumerate() {
-        let name = friendly(activate);
-        if name.contains(want) {
-            chosen = index;
-        }
-        names.push(name);
-    }
-    let transform = unsafe { activates[chosen].ActivateObject::<IMFTransform>()? };
-    Ok((transform, names[chosen].clone()))
-}
-
-fn activate_hevc_encoder() -> Result<(IMFTransform, String)> {
-    activate_encoder(framedesktop_protocol::CODEC_HEVC)
-}
-
-/// Step-0 probe: log which recovery / rate-control properties the encoder
-/// supports. Returns true when long-term references are supported.
-fn probe_codec_api(transform: &IMFTransform) -> bool {
-    unsafe {
-        let Ok(codec) = transform.cast::<ICodecAPI>() else {
-            return false;
-        };
-        let checks: [(&str, &windows::core::GUID); 8] = [
-            ("ltr-buffer", &CODECAPI_AVEncVideoLTRBufferControl),
-            ("ltr-mark", &CODECAPI_AVEncVideoMarkLTRFrame),
-            ("ltr-use", &CODECAPI_AVEncVideoUseLTRFrame),
-            ("min-qp", &CODECAPI_AVEncVideoMinQP),
-            ("max-qp", &CODECAPI_AVEncVideoMaxQP),
-            ("buffer-size", &CODECAPI_AVEncCommonBufferSize),
-            ("max-ref", &CODECAPI_AVEncVideoMaxNumRefFrame),
-            ("quality-vs-speed", &CODECAPI_AVEncCommonQualityVsSpeed),
-        ];
-        let mut ltr = true;
-        for (name, key) in checks {
-            let supported = codec.IsSupported(key).is_ok();
-            crate::devlog::action(format!("codec probe {name} supported={supported}"));
-            if name.starts_with("ltr") && !supported {
-                ltr = false;
-            }
-        }
-        crate::state::LTR_SUPPORTED.store(ltr, std::sync::atomic::Ordering::Relaxed);
-        if ltr {
-            // Two long-term reference slots, when supported (S1 part 3).
-            set_u32(transform, &CODECAPI_AVEncVideoLTRBufferControl, 2);
-        }
-        ltr
-    }
-}
-
-fn enum_mfts(
-    category: windows::core::GUID,
-    flags: MFT_ENUM_FLAG,
-    input: &windows::core::GUID,
-    output: &windows::core::GUID,
-) -> Result<Vec<IMFActivate>> {
-    unsafe {
-        let input_info = MFT_REGISTER_TYPE_INFO {
-            guidMajorType: MFMediaType_Video,
-            guidSubtype: *input,
-        };
-        let output_info = MFT_REGISTER_TYPE_INFO {
-            guidMajorType: MFMediaType_Video,
-            guidSubtype: *output,
-        };
-        let mut raw = std::ptr::null_mut();
-        let mut count = 0u32;
-        MFTEnumEx(
-            category,
-            flags,
-            Some(&input_info),
-            Some(&output_info),
-            &mut raw,
-            &mut count,
-        )?;
-        if raw.is_null() || count == 0 {
-            return Ok(Vec::new());
-        }
-        // Take the references the array owns; cloning would add one that is never released.
-        let slice = std::slice::from_raw_parts_mut(raw, count as usize);
-        let list: Vec<IMFActivate> = slice.iter_mut().filter_map(Option::take).collect();
-        CoTaskMemFree(Some(raw as *const _));
-        Ok(list)
-    }
-}
-
-fn friendly(activate: &IMFActivate) -> String {
-    unsafe {
-        let mut pw = PWSTR::null();
-        let mut len = 0u32;
-        if activate
-            .GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut pw, &mut len)
-            .is_err()
-        {
-            return String::from("encoder");
-        }
-        let name = pw.to_string().unwrap_or_else(|_| String::from("encoder"));
-        CoTaskMemFree(Some(pw.as_ptr() as *const _));
-        name
-    }
-}
-
-fn video_type(subtype: &windows::core::GUID, width: u32, height: u32, bitrate: bool, fps: u32) -> Result<IMFMediaType> {
-    unsafe {
-        let kind = MFCreateMediaType()?;
-        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        kind.SetGUID(&MF_MT_SUBTYPE, subtype)?;
-        kind.SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)?;
-        kind.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(fps.max(1)) << 32) | 1)?;
-        kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64) << 32 | 1)?;
-        kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        if bitrate {
-            kind.SetUINT32(&MF_MT_AVG_BITRATE, crate::state::BITRATE_BPS.load(std::sync::atomic::Ordering::Relaxed))?;
-            // Profile 1 is HEVC Main. H.264 reads that as an illegal profile and
-            // rejects the type against the D3D device, which stops the picture.
-            kind.SetUINT32(&MF_MT_MPEG2_PROFILE, output_profile(subtype))?;
-        }
-        Ok(kind)
-    }
-}
-
-fn read_sequence_header(kind: &IMFMediaType) -> Vec<u8> {
-    unsafe {
-        let Ok(size) = kind.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) else {
-            return Vec::new();
-        };
-        if size == 0 {
-            return Vec::new();
-        }
-        let mut buf = vec![0u8; size as usize];
-        if kind.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, None).is_err() {
-            return Vec::new();
-        }
-        buf
-    }
-}
-
-const QUALITY_VS_SPEED: u32 = 100;
-
-/// Rate-control buffer in frames of bits. 0 leaves the encoder default.
-pub(crate) fn vbv_frames() -> u32 {
-    dev_knob("FRAME_DESKTOP_VBV").unwrap_or(VBV_FRAMES)
-}
-
-/// One frame of bits. The default buffer let a frame after a quiet stretch
-/// spend banked bits (up to 500 KB), which took 25 ms to pace out and made
-/// the capture skip the frames behind it.
-const VBV_FRAMES: u32 = 1;
-
-/// Rate-control buffer, bits, for `frames` frames at `bitrate` and `fps`.
-pub fn vbv_bits(bitrate: u32, fps: u32, frames: u32) -> u32 {
-    (u64::from(bitrate) * u64::from(frames) / u64::from(fps.max(1))).min(u64::from(u32::MAX)) as u32
-}
-
-fn set_vbv(transform: &IMFTransform, bitrate: u32, fps: u32) {
-    let frames = vbv_frames();
-    if frames == 0 {
-        return;
-    }
-    let bits = vbv_bits(bitrate, fps, frames);
-    let ok = set_u32(transform, &CODECAPI_AVEncCommonBufferSize, bits);
-    crate::devlog::action(format!("encoder vbv {frames} frames {bits} bits accepted={ok}"));
-}
-
-fn set_codec_api(transform: &IMFTransform, bitrate: u32, fps: u32) {
-    let mode = dev_knob("FRAME_DESKTOP_RC").unwrap_or(0);
-    let mode_ok = set_u32(transform, &CODECAPI_AVEncCommonRateControlMode, mode);
-    set_u32(transform, &CODECAPI_AVEncCommonMeanBitRate, bitrate);
-    set_vbv(transform, bitrate, fps);
-    if let Some(passes) = dev_knob("FRAME_DESKTOP_PASSES") {
-        let ok = set_u32(transform, &CODECAPI_AVEncCommonMultipassMode, passes);
-        crate::devlog::action(format!("encoder multipass {passes} accepted={ok}"));
-    }
-    if mode != 0 {
-        crate::devlog::action(format!("encoder rate control {mode} accepted={mode_ok}"));
-    }
-    set_u32(transform, &CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    // No periodic keyframes (S1): recovery frames replace them. A very large
-    // GOP stands in for infinite; the 30 s safety IDR is driven by feedback age.
-    set_u32(transform, &CODECAPI_AVEncMPVGOPSize, 1_000_000);
-    set_bool(transform, &CODECAPI_AVLowLatencyMode);
-    // 0 is the fastest encode, 100 is the highest quality this rate allows.
-    let speed = quality_vs_speed();
-    let quality = set_u32(transform, &CODECAPI_AVEncCommonQualityVsSpeed, speed);
-    crate::devlog::action(format!("encoder quality-vs-speed {speed} accepted={quality}"));
-}
-
-/// Quality-vs-speed for the live encoder. `--dev` may override it with
-/// FRAME_DESKTOP_QVS to measure encode time against picture quality.
-fn quality_vs_speed() -> u32 {
-    dev_knob("FRAME_DESKTOP_QVS").map(|v| v.min(100)).unwrap_or(QUALITY_VS_SPEED)
-}
-
-fn set_u32(transform: &IMFTransform, key: &windows::core::GUID, value: u32) -> bool {
-    unsafe {
-        let Ok(codec) = transform.cast::<ICodecAPI>() else {
-            return false;
-        };
-        let variant = variant_u32(value);
-        codec.SetValue(key, &variant).is_ok()
-    }
-}
-
-fn set_bool(transform: &IMFTransform, key: &windows::core::GUID) {
-    unsafe {
-        let Ok(codec) = transform.cast::<ICodecAPI>() else {
-            return;
-        };
-        let variant = variant_bool();
-        let _ = codec.SetValue(key, &variant);
-    }
-}
-
-fn variant_u32(value: u32) -> VARIANT {
-    unsafe {
-        let mut variant = std::mem::zeroed::<VARIANT>();
-        let inner = &mut *variant.Anonymous.Anonymous;
-        inner.vt = VT_UI4;
-        inner.Anonymous.ulVal = value;
-        variant
-    }
-}
-
-fn variant_bool() -> VARIANT {
-    unsafe {
-        let mut variant = std::mem::zeroed::<VARIANT>();
-        let inner = &mut *variant.Anonymous.Anonymous;
-        inner.vt = VT_BOOL;
-        inner.Anonymous.boolVal = windows::Win32::Foundation::VARIANT_TRUE;
-        variant
-    }
-}
-
-fn gpu_sample(texture: &ID3D11Texture2D, pts: i64, fps: u32) -> Result<IMFSample> {
-    unsafe {
-        let unknown: windows::core::IUnknown = texture.cast()?;
-        let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &unknown, 0, false)
-            .context("DXGI surface buffer")?;
-        let sample = MFCreateSample()?;
-        sample.AddBuffer(&buffer)?;
-        sample.SetSampleTime(pts)?;
-        sample.SetSampleDuration(10_000_000 / i64::from(fps.max(1)))?;
-        Ok(sample)
-    }
-}
-
-fn memory_sample(bytes: &[u8], pts: i64) -> Result<IMFSample> {
-    unsafe {
-        let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
-        let mut ptr = std::ptr::null_mut();
-        let mut max = 0u32;
-        let mut current = 0u32;
-        buffer.Lock(&mut ptr, Some(&mut max), Some(&mut current))?;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-        buffer.Unlock()?;
-        buffer.SetCurrentLength(bytes.len() as u32)?;
-        let sample = MFCreateSample()?;
-        sample.AddBuffer(&buffer)?;
-        sample.SetSampleTime(pts)?;
-        sample.SetSampleDuration(10_000_000 / 60)?;
-        Ok(sample)
-    }
-}
-
-fn wait_kind(events: &IMFMediaEventGenerator, want: u32) -> Result<()> {
-    for _ in 0..8 {
-        let kind = next_event(events)?;
-        if kind == want {
-            return Ok(());
-        }
-    }
-    anyhow::bail!("encoder event {want} did not arrive")
-}
-
-fn next_event(events: &IMFMediaEventGenerator) -> Result<u32> {
-    let start = Instant::now();
-    loop {
-        if let Some(kind) = poll_event(events)? {
-            return Ok(kind);
-        }
-        if start.elapsed() > Duration::from_secs(1) {
-            anyhow::bail!("encoder event timed out");
-        }
-        std::thread::sleep(Duration::from_micros(250));
-    }
-}
-
-/// The next encoder event if one is queued.
-fn poll_event(events: &IMFMediaEventGenerator) -> Result<Option<u32>> {
-    match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
-        Ok(event) => Ok(Some(unsafe { event.GetType() }?)),
-        Err(err) if err.code() == MF_E_NO_EVENTS_AVAILABLE => Ok(None),
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn pull_output(transform: &IMFTransform, provide_bytes: u32) -> Result<(Vec<u8>, bool)> {
-    unsafe {
-        let mut buffers = [std::mem::zeroed::<MFT_OUTPUT_DATA_BUFFER>()];
-        if provide_bytes > 0 {
-            if let Ok(sample) = memory_sample(&vec![0u8; provide_bytes as usize], 0) {
-                buffers[0].pSample = std::mem::ManuallyDrop::new(Some(sample));
-            }
-        }
-        let mut status = 0u32;
-        if let Err(err) = transform.ProcessOutput(0, &mut buffers, &mut status) {
-            if err.code() == MF_E_TRANSFORM_STREAM_CHANGE {
-                let kind = transform.GetOutputAvailableType(0, 0)?;
-                transform.SetOutputType(0, &kind, 0)?;
-                return pull_output(transform, provide_bytes);
-            }
-            return Err(err).context("ProcessOutput");
-        }
-        let sample = Option::<IMFSample>::clone(&buffers[0].pSample).context("no output sample")?;
-        let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-        let buffer = sample.ConvertToContiguousBuffer()?;
-        let mut ptr = std::ptr::null_mut();
-        let mut max = 0u32;
-        let mut current = 0u32;
-        buffer.Lock(&mut ptr, Some(&mut max), Some(&mut current))?;
-        let bytes = std::slice::from_raw_parts(ptr, current as usize).to_vec();
-        buffer.Unlock()?;
-        Ok((bytes, clean))
-    }
-}
-
-/// Microsoft's H.264 decoder copies into a 2D buffer and rejects a flat one.
-fn pull_2d(transform: &IMFTransform, width: u32, height: u32) -> Result<(Vec<u8>, bool)> {
-    unsafe {
-        let buffer = MFCreate2DMediaBuffer(width, height, u32::from_le_bytes(*b"NV12"), false).context("2d buffer")?;
-        let sample = MFCreateSample()?;
-        sample.AddBuffer(&buffer)?;
-        let mut buffers = [std::mem::zeroed::<MFT_OUTPUT_DATA_BUFFER>()];
-        buffers[0].pSample = std::mem::ManuallyDrop::new(Some(sample));
-        let mut status = 0u32;
-        transform.ProcessOutput(0, &mut buffers, &mut status).context("2d ProcessOutput")?;
-        let sample = Option::<IMFSample>::clone(&buffers[0].pSample).context("2d sample")?;
-        let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-        let buffer = sample.ConvertToContiguousBuffer()?;
-        let image: IMF2DBuffer = buffer.cast().context("2d image")?;
-        let mut ptr = std::ptr::null_mut();
-        let mut pitch = 0i32;
-        image.Lock2D(&mut ptr, &mut pitch).context("2d lock")?;
-        let pitch_n = pitch.unsigned_abs() as usize;
-        let rows = height as usize + height as usize / 2;
-        let raw = std::slice::from_raw_parts(ptr, pitch_n.saturating_mul(rows));
-        let mut tight = vec![0u8; width as usize * rows];
-        let row_bytes = width as usize;
-        if pitch_n >= row_bytes {
-            for row in 0..rows {
-                let from = row * pitch_n;
-                let to = row * row_bytes;
-                tight[to..to + row_bytes].copy_from_slice(&raw[from..from + row_bytes]);
-            }
-        }
-        image.Unlock2D()?;
-        Ok((tight, clean))
-    }
-}
-
-fn staging_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D> {
-    unsafe {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-        };
-        let mut texture = None;
-        device.CreateTexture2D(&desc, None, Some(&mut texture))?;
-        texture.context("staging texture")
-    }
-}
-
-fn read_nv12(
-    device: &ID3D11Device,
-    context: &ID3D11DeviceContext,
-    src: &ID3D11Texture2D,
-    width: u32,
-    height: u32,
-) -> Result<(Vec<u8>, Vec<u8>)> {
-    unsafe {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-        };
-        let mut staging = None;
-        device.CreateTexture2D(&desc, None, Some(&mut staging))?;
-        let staging = staging.context("nv12 staging")?;
-        context.CopyResource(&staging, src);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        context
-            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-            .context("map nv12")?;
-        let pitch = mapped.RowPitch as usize;
-        let y_rows = height as usize;
-        let uv_rows = y_rows / 2;
-        let y_bytes = pitch.saturating_mul(y_rows);
-        let total = y_bytes.saturating_add(pitch.saturating_mul(uv_rows));
-        let raw = std::slice::from_raw_parts(mapped.pData as *const u8, total);
-        let mut y = vec![0u8; width as usize * y_rows];
-        let mut uv = vec![0u8; width as usize * uv_rows];
-        for row in 0..y_rows {
-            let from = row * pitch;
-            let to = row * width as usize;
-            y[to..to + width as usize].copy_from_slice(&raw[from..from + width as usize]);
-        }
-        for row in 0..uv_rows {
-            let from = y_bytes + row * pitch;
-            let to = row * width as usize;
-            uv[to..to + width as usize].copy_from_slice(&raw[from..from + width as usize]);
-        }
-        context.Unmap(&staging, 0);
-        Ok((y, uv))
-    }
-}
-
-/// Encode one still with each hardware codec and score the decode against
-/// the NV12 that went in, plus against the desktop. `--dev` only.
-fn compare_stills(
-    bgra: &[u8],
-    pitch: usize,
-    src_w: u32,
-    src_h: u32,
-    source_y: &[u8],
-    packed: &[u8],
-    width: u32,
-    height: u32,
-    fps: u32,
-    bitrate: u32,
-) {
-    use framedesktop_protocol::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
-    type Still = fn(u8, &[u8], u32, u32, u32, u32) -> Result<(String, Vec<u8>)>;
-    let mf: Still = encode_still;
-    let nv: Still = crate::nvenc::encode_still;
-    let codecs = [
-        ("hevc", CODEC_HEVC, mf),
-        ("h264", CODEC_H264, mf),
-        ("av1", CODEC_AV1, mf),
-        ("nv-hevc", CODEC_HEVC, nv),
-        ("nv-h264", CODEC_H264, nv),
-        ("nv-av1", CODEC_AV1, nv),
-    ];
-    let mut sizes: Vec<(u8, bool, usize)> = Vec::new();
-    for (label, codec, encode_still) in codecs {
-        let (name, data) = match encode_still(codec, packed, width, height, fps, bitrate) {
-            Ok(frame) => frame,
-            Err(err) => {
-                crate::devlog::error(format!("still {label} encode: {err:#}"));
-                continue;
-            }
-        };
-        sizes.push((codec, label.starts_with("nv-"), data.len()));
-        let (nv12, stride, decoder) = match decode_picture(codec, &data, width, height) {
-            Ok(frame) => frame,
-            Err(err) => {
-                crate::devlog::error(format!("still {label} decode via {name} bytes={}: {err:#}", data.len()));
-                continue;
-            }
-        };
-        let Some((y, _)) = tight_planes(&nv12, width, height, stride) else {
-            crate::devlog::error(format!("still {label} decode stride={stride} bytes={}", nv12.len()));
-            continue;
-        };
-        let (luma, luma_max) = bytes_mae(source_y, &y);
-        let (end_luma, end_max, _, _) = conversion_error(bgra, pitch, src_w, src_h, &y, &[], width, height);
-        crate::devlog::action(format!(
-            "still {label} via {name} bytes={} luma-mae={luma:.3} luma-max={luma_max} end-luma-mae={end_luma:.3} end-luma-max={end_max} decoder={decoder}",
-            data.len()
-        ));
-        let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.to_path_buf())) else {
-            continue;
-        };
-        let path = dir.join(format!("still-{label}.png"));
-        let rgb = nv12_to_rgb(&nv12, width, height, stride);
-        if let Err(err) = write_png(&path, width, height, &rgb) {
-            crate::devlog::error(format!("still png {label}: {err:#}"));
-        } else {
-            crate::devlog::action(format!("wrote {}", path.display()));
-        }
-    }
-    // NVENC again at the keyframe size Media Foundation produced, since
-    // the two spend a keyframe budget differently.
-    for codec in [CODEC_H264, CODEC_HEVC] {
-        let size = |direct: bool| sizes.iter().find(|row| row.0 == codec && row.1 == direct).map(|row| row.2);
-        let (Some(target), Some(mut got)) = (size(false), size(true)) else { continue };
-        let mut rate = bitrate;
-        for _ in 0..2 {
-            rate = (u64::from(rate) * target as u64 / got.max(1) as u64).min(u64::from(u32::MAX)) as u32;
-            let Ok((_, data)) = crate::nvenc::encode_still(codec, packed, width, height, fps, rate) else { break };
-            got = data.len();
-            let Ok((nv12, stride, _)) = decode_picture(codec, &data, width, height) else { break };
-            let Some((y, _)) = tight_planes(&nv12, width, height, stride) else { break };
-            let (luma, luma_max) = bytes_mae(source_y, &y);
-            crate::devlog::action(format!(
-                "still nv-equal codec={codec} rate={rate} bytes={got} target={target} luma-mae={luma:.3} luma-max={luma_max}"
-            ));
-        }
-    }
-}
-
-fn encode_still(codec: u8, nv12: &[u8], width: u32, height: u32, fps: u32, bitrate: u32) -> Result<(String, Vec<u8>)> {
-    let (name, mut units) = encode_frames(codec, &[nv12], width, height, fps, bitrate)?;
-    Ok((name, units.pop().context("still encoder produced no output")?))
-}
-
-/// A keyframe and then P frames of `frames`, one access unit each, through
-/// a fresh Media Foundation encoder at the live stream's rate settings.
-fn encode_frames(codec: u8, frames: &[&[u8]], width: u32, height: u32, fps: u32, bitrate: u32) -> Result<(String, Vec<Vec<u8>>)> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
-        let mut device = None;
-        let mut context = None;
-        D3D11CreateDevice(
-            None::<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>,
-            windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE,
-            windows::Win32::Foundation::HMODULE::default(),
-            D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-            Some(&[windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0]),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
-        .context("still device")?;
-        let device = device.context("still device")?;
-        let context = context.context("still context")?;
-        if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-            let _ = mt.SetMultithreadProtected(true);
-        }
-        let mut token = 0u32;
-        let mut manager = None;
-        MFCreateDXGIDeviceManager(&mut token, &mut manager).context("still manager")?;
-        let manager = manager.context("still manager")?;
-        let unknown: windows::core::IUnknown = device.cast()?;
-        manager.ResetDevice(&unknown, token).context("still ResetDevice")?;
-        let (transform, name) = activate_encoder(codec)?;
-        let _shutdown = ShutdownOnDrop(transform.clone());
-        if let Ok(attrs) = transform.GetAttributes() {
-            if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
-                attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).context("still async unlock")?;
-            }
-            attrs.SetUINT32(&MF_LOW_LATENCY, 1).ok();
-        }
-        transform
-            .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, windows::core::Interface::as_raw(&manager) as usize)
-            .context("still D3D manager")?;
-        set_codec_api(&transform, bitrate, fps);
-        let out_type = video_type(output_format(codec), width, height, true, fps)?;
-        out_type.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, 1).ok();
-        transform.SetOutputType(0, &out_type, 0).context("still output type")?;
-        let in_type = video_type(&MFVideoFormat_NV12, width, height, false, fps)?;
-        in_type.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, 1).context("still range")?;
-        transform.SetInputType(0, &in_type, 0).context("still input type")?;
-        let header = read_sequence_header(&out_type);
-        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).ok();
-        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).ok();
-        let texture = texture(&device, width, height, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET.0 as u32)?;
-        let y_bytes = width as usize * height as usize;
-        let events: IMFMediaEventGenerator = transform.cast().context("still events")?;
-        wait_kind(&events, METransformNeedInput.0 as u32).context("still need input")?;
-        let mut units = Vec::with_capacity(frames.len());
-        for (index, nv12) in frames.iter().enumerate() {
-            if nv12.len() < y_bytes + y_bytes / 2 {
-                anyhow::bail!("still nv12 short");
-            }
-            context.UpdateSubresource(&texture, 0, None, nv12.as_ptr().cast(), width, y_bytes as u32);
-            context.UpdateSubresource(&texture, 1, None, nv12[y_bytes..].as_ptr().cast(), width, (y_bytes / 2) as u32);
-            if index == 0 {
-                set_u32(&transform, &CODECAPI_AVEncVideoForceKeyFrame, 1);
-            }
-            let pts = index as i64 * 10_000_000 / i64::from(fps.max(1));
-            let sample = gpu_sample(&texture, pts, fps)?;
-            if index == 0 {
-                sample.SetUINT32(&MFSampleExtension_CleanPoint, 1).ok();
-            }
-            transform.ProcessInput(0, &sample, 0).context("still process")?;
-            let mut nal = Vec::new();
-            let mut keyframe = index == 0;
-            let mut need_input = false;
-            for _ in 0..16 {
-                let kind = next_event(&events).context("still event")?;
-                if kind == METransformHaveOutput.0 as u32 {
-                    let (bytes, clean) = pull_output(&transform, 0)?;
-                    if clean {
-                        keyframe = true;
-                    }
-                    nal.extend_from_slice(&bytes);
-                } else if kind == METransformNeedInput.0 as u32 {
-                    need_input = true;
-                }
-                if need_input && !nal.is_empty() {
-                    break;
-                }
-            }
-            if nal.is_empty() {
-                anyhow::bail!("still encoder produced no output");
-            }
-            units.push(finish_access_unit(&header, &nal, keyframe));
-        }
-        Ok((name, units))
-    }
-}
-
-fn decode_picture(codec: u8, bitstream: &[u8], width: u32, height: u32) -> Result<(Vec<u8>, u32, String)> {
-    let format = output_format(codec);
-    let decoders = enum_mfts(
-        MFT_CATEGORY_VIDEO_DECODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-        format,
-        &MFVideoFormat_NV12,
-    )?;
-    let mut last = String::from("no decoder");
-    for activate in &decoders {
-        let name = friendly(activate);
-        match decode_keyframe(activate, bitstream, width, height, format) {
-            Ok((nv12, stride)) => return Ok((nv12, stride, name)),
-            Err(err) => last = format!("{last} | {name}: {err:#}"),
-        }
-    }
-    anyhow::bail!(last)
-}
-
-fn tight_planes(nv12: &[u8], width: u32, height: u32, stride: u32) -> Option<(Vec<u8>, Vec<u8>)> {
-    let stride = stride as usize;
-    let width_n = width as usize;
-    let height_n = height as usize;
-    if width_n == 0 || stride < width_n {
-        return None;
-    }
-    let y_size = stride.saturating_mul(height_n);
-    let uv_rows = height_n / 2;
-    if nv12.len() < y_size.saturating_add(stride.saturating_mul(uv_rows)) {
-        return None;
-    }
-    let mut y = vec![0u8; width_n * height_n];
-    let mut uv = vec![0u8; width_n * uv_rows];
-    for row in 0..height_n {
-        let from = row * stride;
-        let to = row * width_n;
-        y[to..to + width_n].copy_from_slice(&nv12[from..from + width_n]);
-    }
-    for row in 0..uv_rows {
-        let from = y_size + row * stride;
-        let to = row * width_n;
-        uv[to..to + width_n].copy_from_slice(&nv12[from..from + width_n]);
-    }
-    Some((y, uv))
-}
-
-fn bytes_mae(left: &[u8], right: &[u8]) -> (f32, u32) {
-    let count = left.len().min(right.len());
-    if count == 0 {
-        return (0.0, 0);
-    }
-    let mut sum = 0u64;
-    let mut max = 0u32;
-    for index in 0..count {
-        let diff = u32::from(left[index].abs_diff(right[index]));
-        sum += u64::from(diff);
-        max = max.max(diff);
-    }
-    (sum as f32 / count as f32, max)
-}
-
-/// Mean absolute error of a converted frame against the full-range BT.709
-/// point sample used by `bgra_to_nv12`. Chroma is that same point sample,
-/// so a converter that averages the 2x2 block shows up here.
-fn conversion_error(
-    src: &[u8],
-    src_pitch: usize,
-    src_w: u32,
-    src_h: u32,
-    y_plane: &[u8],
-    uv_plane: &[u8],
-    dst_w: u32,
-    dst_h: u32,
-) -> (f32, u32, f32, u32) {
-    let src_w = src_w.max(1) as usize;
-    let src_h = src_h.max(1) as usize;
-    let dst_w = dst_w as usize;
-    let dst_h = dst_h as usize;
-    let mut luma_sum = 0u64;
-    let mut luma_max = 0u32;
-    let mut luma_n = 0u64;
-    let mut chroma_sum = 0u64;
-    let mut chroma_max = 0u32;
-    let mut chroma_n = 0u64;
-    for dy in 0..dst_h {
-        let sy = dy * src_h / dst_h;
-        for dx in 0..dst_w {
-            let sx = dx * src_w / dst_w;
-            let offset = sy * src_pitch + sx * 4;
-            if offset + 2 >= src.len() || dy * dst_w + dx >= y_plane.len() {
-                continue;
-            }
-            let b = src[offset] as f32;
-            let g = src[offset + 1] as f32;
-            let r = src[offset + 2] as f32;
-            let y = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 255.0) as u8;
-            let diff = u32::from(y.abs_diff(y_plane[dy * dst_w + dx]));
-            luma_sum += u64::from(diff);
-            luma_max = luma_max.max(diff);
-            luma_n += 1;
-            if dy % 2 == 0 && dx % 2 == 0 {
-                let cb = ((-0.1146 * r - 0.3854 * g + 0.5 * b) + 128.0).clamp(0.0, 255.0) as u8;
-                let cr = ((0.5 * r - 0.4542 * g - 0.0458 * b) + 128.0).clamp(0.0, 255.0) as u8;
-                let uv_index = (dy / 2) * dst_w + dx;
-                if uv_index + 1 < uv_plane.len() {
-                    let cb_diff = u32::from(cb.abs_diff(uv_plane[uv_index]));
-                    let cr_diff = u32::from(cr.abs_diff(uv_plane[uv_index + 1]));
-                    chroma_sum += u64::from(cb_diff + cr_diff);
-                    chroma_max = chroma_max.max(cb_diff).max(cr_diff);
-                    chroma_n += 2;
-                }
-            }
-        }
-    }
-    let mae = |sum: u64, n: u64| if n == 0 { 0.0 } else { sum as f32 / n as f32 };
-    (mae(luma_sum, luma_n), luma_max, mae(chroma_sum, chroma_n), chroma_max)
-}
-
-fn bgra_to_nv12(
-    src: &[u8],
-    src_pitch: usize,
-    src_w: u32,
-    src_h: u32,
-    y_plane: &mut [u8],
-    uv_plane: &mut [u8],
-    dst_w: u32,
-    dst_h: u32,
-) {
-    let src_w = src_w.max(1) as usize;
-    let src_h = src_h.max(1) as usize;
-    let dst_w = dst_w as usize;
-    let dst_h = dst_h as usize;
-    for dy in 0..dst_h {
-        let sy = dy * src_h / dst_h;
-        for dx in 0..dst_w {
-            let sx = dx * src_w / dst_w;
-            let offset = sy * src_pitch + sx * 4;
-            if offset + 2 >= src.len() {
-                continue;
-            }
-            let b = src[offset] as f32;
-            let g = src[offset + 1] as f32;
-            let r = src[offset + 2] as f32;
-            // Full-range BT.709 (Q2), matching the GPU video-processor path.
-            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            y_plane[dy * dst_w + dx] = y.clamp(0.0, 255.0) as u8;
-            if dy % 2 == 0 && dx % 2 == 0 {
-                let cb = (-0.1146 * r - 0.3854 * g + 0.5 * b) + 128.0;
-                let cr = (0.5 * r - 0.4542 * g - 0.0458 * b) + 128.0;
-                let uv_index = (dy / 2) * dst_w + dx;
-                if uv_index + 1 < uv_plane.len() {
-                    uv_plane[uv_index] = cb.clamp(0.0, 255.0) as u8;
-                    uv_plane[uv_index + 1] = cr.clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
-    }
-}
-
 pub(crate) fn texture(
     device: &ID3D11Device,
     width: u32,
@@ -1901,118 +804,6 @@ pub(crate) fn texture(
         device.CreateTexture2D(&desc, None, Some(&mut texture))?;
         texture.context("texture")
     }
-}
-
-fn finish_access_unit(header: &[u8], data: &[u8], keyframe: bool) -> Vec<u8> {
-    let annex = to_annex_b(data);
-    if keyframe && !header.is_empty() && !has_parameter_set(&annex) {
-        let mut out = to_annex_b(header);
-        if !out.starts_with(&[0, 0, 0, 1]) && !out.starts_with(&[0, 0, 1]) {
-            let mut wrapped = vec![0, 0, 0, 1];
-            wrapped.extend_from_slice(&out);
-            out = wrapped;
-        }
-        out.extend_from_slice(&annex);
-        out
-    } else {
-        annex
-    }
-}
-
-fn to_annex_b(data: &[u8]) -> Vec<u8> {
-    if data.starts_with(&[0, 0, 0, 1]) || data.starts_with(&[0, 0, 1]) {
-        return data.to_vec();
-    }
-    let mut out = Vec::with_capacity(data.len() + 32);
-    let mut index = 0;
-    while index + 4 <= data.len() {
-        let size = u32::from_be_bytes(data[index..index + 4].try_into().unwrap()) as usize;
-        index += 4;
-        if size == 0 || index + size > data.len() {
-            return data.to_vec();
-        }
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(&data[index..index + size]);
-        index += size;
-    }
-    if out.is_empty() { data.to_vec() } else { out }
-}
-
-fn has_parameter_set(data: &[u8]) -> bool {
-    nal_types(data).iter().any(|nal| matches!(nal, 32..=34))
-}
-
-/// HEVC NAL unit types of an Annex-B access unit, in order.
-pub fn nal_types(data: &[u8]) -> Vec<u8> {
-    let mut types = Vec::new();
-    let mut i = 0;
-    while i + 3 < data.len() {
-        let start = if data[i..].starts_with(&[0, 0, 0, 1]) {
-            4
-        } else if data[i..].starts_with(&[0, 0, 1]) {
-            3
-        } else {
-            i += 1;
-            continue;
-        };
-        if let Some(header) = data.get(i + start) {
-            types.push((header >> 1) & 0x3f);
-        }
-        i += start + 1;
-    }
-    types
-}
-
-fn output_stride(decoder: &IMFTransform, width: u32, len: usize, height: u32) -> u32 {
-    let from_type = unsafe {
-        decoder.GetOutputCurrentType(0).ok().and_then(|kind| {
-            kind.GetUINT32(&MF_MT_DEFAULT_STRIDE).ok().map(|bits| (bits as i32).unsigned_abs())
-        })
-    };
-    let fits = |stride: u32| {
-        stride >= width && (stride as usize).saturating_mul(height as usize).saturating_mul(3) / 2 <= len
-    };
-    if let Some(stride) = from_type {
-        if fits(stride) {
-            return stride;
-        }
-    }
-    let aligned = (width + 63) & !63;
-    if fits(aligned) {
-        aligned
-    } else {
-        width
-    }
-}
-
-fn nv12_to_rgb(nv12: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {
-    let width = width as usize;
-    let height = height as usize;
-    let stride = stride as usize;
-    let y_size = stride * height;
-    let mut rgb = vec![0u8; width * height * 3];
-    if nv12.len() < y_size + stride * height / 2 {
-        return rgb;
-    }
-    for y in 0..height {
-        for x in 0..width {
-            let yv = nv12[y * stride + x] as f32;
-            let uv_index = y_size + (y / 2) * stride + (x & !1);
-            let cb = nv12.get(uv_index).copied().unwrap_or(128) as f32;
-            let cr = nv12.get(uv_index + 1).copied().unwrap_or(128) as f32;
-            let yy = yv; // full range
-            let u = cb - 128.0;
-            let v = cr - 128.0;
-            let r = (yy + 1.5748 * v).clamp(0.0, 255.0) as u8;
-            let g = (yy - 0.1873 * u - 0.4681 * v).clamp(0.0, 255.0) as u8;
-            let b = (yy + 1.8556 * u).clamp(0.0, 255.0) as u8;
-            let o = (y * width + x) * 3;
-            rgb[o] = r;
-            rgb[o + 1] = g;
-            rgb[o + 2] = b;
-        }
-    }
-    rgb
 }
 
 #[cfg(test)]
@@ -2202,14 +993,4 @@ mod conversion_tests {
             measure("nvenc-equal-bytes", backends[1].1, codec, rescaled);
         }
     }
-}
-
-fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<()> {
-    let file = std::fs::File::create(path)?;
-    let mut encoder = png::Encoder::new(file, width, height);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(rgb)?;
-    Ok(())
 }

@@ -39,6 +39,7 @@ mod micnoise;
 #[path = "micptt.rs"]
 mod micptt;
 
+#[cfg(test)]
 pub use micgain::voice_gain;
 pub use micptt::enqueue_block;
 
@@ -267,6 +268,7 @@ impl LevelWindow {
         }
     }
 
+    #[cfg(test)]
     fn clips(&self) -> u32 {
         self.clips
     }
@@ -284,18 +286,6 @@ impl LevelWindow {
     fn reset(&mut self) {
         *self = Self::default();
     }
-}
-
-/// Mono sample repeated into every endpoint channel.
-pub fn upmix_mono(mono: &[i16], channels: usize) -> Vec<i16> {
-    let channels = channels.max(1);
-    let mut out = Vec::with_capacity(mono.len() * channels);
-    for sample in mono {
-        for _ in 0..channels {
-            out.push(*sample);
-        }
-    }
-    out
 }
 
 /// Render thread: consumes `first_frame` u32 LE + 10 ms mono PCM messages.
@@ -686,13 +676,6 @@ mod tests {
         let stored = chosen.1.clone();
         let again = choose_endpoint(&endpoints, Some(&stored)).unwrap();
         assert_eq!(again.0, chosen.0);
-    }
-
-    #[test]
-    fn upmix_repeats_mono_into_every_channel() {
-        assert_eq!(upmix_mono(&[10, -20], 2), vec![10, 10, -20, -20]);
-        assert_eq!(upmix_mono(&[7], 1), vec![7]);
-        assert_eq!(upmix_mono(&[7], 0), vec![7]); // clamped to mono
     }
 
     #[test]

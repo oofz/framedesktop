@@ -60,7 +60,6 @@ pub struct MonitorInfo {
     pub left: i32,
     pub top: i32,
     pub primary: bool,
-    pub hdr: bool,
 }
 
 /// Latest hardware cursor from Desktop Duplication (Q4 step 1).
@@ -135,7 +134,7 @@ impl Capture {
             let device = device.context("device")?;
             let context = context.context("context")?;
             if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-                mt.SetMultithreadProtected(true);
+                let _ = mt.SetMultithreadProtected(true);
             }
             let duplication = output1
                 .DuplicateOutput(&device)
@@ -306,7 +305,6 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
                         let rect = desc.DesktopCoordinates;
                         let name: Vec<u16> = desc.DeviceName.iter().take_while(|c| **c != 0).copied().collect();
                         let raw = String::from_utf16_lossy(&name);
-                        let (hdr, _) = hdr_space(&output);
                         out.push(MonitorInfo {
                             index: out.len(),
                             name: monitor_label(&raw, names.iter().find(|(gdi, _)| gdi.eq_ignore_ascii_case(&raw)).map(|(_, name)| name.as_str())),
@@ -316,7 +314,6 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
                             left: rect.left,
                             top: rect.top,
                             primary: rect.left <= 0 && rect.top <= 0,
-                            hdr,
                         });
                     }
                 }
@@ -606,19 +603,6 @@ pub fn space_name(space: DXGI_COLOR_SPACE_TYPE) -> String {
         "COLOR_SPACE"
     };
     format!("{name}({})", space.0)
-}
-
-pub fn cap_long_edge(width: u32, height: u32) -> (u32, u32) {
-    let width = width.max(2) & !1;
-    let height = height.max(2) & !1;
-    let long = width.max(height);
-    if long <= 3840 {
-        return (width, height);
-    }
-    let scale = 3840.0 / long as f32;
-    let width = ((width as f32 * scale).round() as u32).max(2) & !1;
-    let height = ((height as f32 * scale).round() as u32).max(2) & !1;
-    (width, height)
 }
 
 #[cfg(test)]

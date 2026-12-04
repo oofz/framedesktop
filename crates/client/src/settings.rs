@@ -133,11 +133,6 @@ impl Default for ClientSettings {
 }
 
 impl ClientSettings {
-    /// Creates settings with the default values.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Clamps every field into its valid range in place and returns `self`
     /// for chaining.
     pub fn clamped(mut self) -> Self {
@@ -189,11 +184,6 @@ impl ClientSettings {
 
     // -- Presets -----------------------------------------------------------
 
-    /// Human-readable name of the current preset.
-    pub fn preset_name(&self) -> &'static str {
-        Self::preset_name_for(self.preset)
-    }
-
     /// Human-readable name for a preset index (out-of-range indices are
     /// clamped to the last preset).
     pub fn preset_name_for(preset: u8) -> &'static str {
@@ -205,18 +195,13 @@ impl ClientSettings {
         }
     }
 
-    /// Streaming parameters for the current preset:
-    /// `(bitrate_cap_mbps, fps, sharpen)`.
-    pub fn preset_params(&self) -> (u32, u32, f32) {
-        Self::preset_params_for(self.preset)
-    }
-
     /// Streaming parameters for a preset index:
     /// `(bitrate_cap_mbps, fps, sharpen)`. Out-of-range indices are clamped.
     /// Bitrate and rate are the preset's reference point from
     /// `framedesktop_protocol::rate::stream_rate`, before any display has
     /// reported; the stream itself follows the displays.
     /// The third number is an unused sharpen hint. The Sharpen slider is separate.
+    #[cfg(test)]
     pub fn preset_params_for(preset: u8) -> (u32, u32, f32) {
         let preset = preset.min(PRESET_MAX);
         let (mbps, fps) = framedesktop_protocol::rate::stream_rate(preset, 0, 0);
@@ -234,11 +219,6 @@ impl ClientSettings {
     pub fn cycle_preset(&mut self) -> u8 {
         self.preset = (self.preset.min(PRESET_MAX) + 1) % PRESET_COUNT;
         self.preset
-    }
-
-    /// Sets the preset (clamped). Sharpen is unchanged.
-    pub fn set_preset(&mut self, preset: u8) {
-        self.preset = preset.min(PRESET_MAX);
     }
 
     // -- Text persistence --------------------------------------------------

@@ -45,11 +45,13 @@ impl Vec3 {
     }
 
     /// Component-wise addition.
+    #[cfg(test)]
     pub fn add(self, other: Vec3) -> Vec3 {
         Vec3::new(self.x + other.x, self.y + other.y, self.z + other.z)
     }
 
     /// Component-wise subtraction.
+    #[cfg(test)]
     pub fn sub(self, other: Vec3) -> Vec3 {
         Vec3::new(self.x - other.x, self.y - other.y, self.z - other.z)
     }
@@ -91,6 +93,7 @@ impl Vec3 {
     }
 
     /// Linear interpolation towards `other` (`t = 0` => self, `1` => other).
+    #[cfg(test)]
     pub fn lerp(self, other: Vec3, t: f32) -> Vec3 {
         self.add(other.sub(self).scale(t))
     }
@@ -191,11 +194,13 @@ impl OneEuroFilter {
     }
 
     /// Whether at least one sample has been filtered.
+    #[cfg(test)]
     pub fn is_primed(&self) -> bool {
         self.x_prev.is_some()
     }
 
     /// Last filtered value, if any.
+    #[cfg(test)]
     pub fn last(&self) -> Option<f32> {
         self.x_prev
     }
@@ -314,6 +319,7 @@ impl RaySmoother {
     }
 
     /// Last smoothed direction, if any sample has been processed.
+    #[cfg(test)]
     pub fn last(&self) -> Option<Vec3> {
         self.last_dir
     }
@@ -379,11 +385,13 @@ impl HoverHaptics {
     }
 
     /// Currently hovered target index, if any.
+    #[cfg(test)]
     pub fn current(&self) -> Option<usize> {
         self.hovered
     }
 
     /// Forgets the hovered target (next hover ticks again).
+    #[cfg(test)]
     pub fn reset(&mut self) {
         self.hovered = None;
     }

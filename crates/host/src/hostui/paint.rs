@@ -1,34 +1,26 @@
-#![allow(unused_imports)]
+use std::sync::atomic::Ordering;
+use std::sync::Once;
 
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, OnceLock};
-
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::GdiPlus::{
-    FillModeAlternate, GdipAddPathArcI, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
-    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawPath,
-    GdipFillEllipseI, GdipFillPath, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput,
-    GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias8x8, UnitPixel,
-};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    AddFontMemResourceEx, BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DrawTextW,
-    Ellipse, EndPaint, FillRect, GetStockObject, HOLLOW_BRUSH, LineTo, MoveToEx, NULL_PEN, PS_SOLID, Rectangle,
-    RedrawWindow, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, FW_MEDIUM, FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, OPAQUE, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, TRANSPARENT,
+    BeginPaint, DrawTextW, EndPaint, FillRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HGDIOBJ, PAINTSTRUCT, TRANSPARENT,
 };
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::Graphics::GdiPlus::{
+    FillModeAlternate, GdipAddPathArcI, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
+    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
+    GdipDeletePen, GdipDrawPath, GdipFillEllipseI, GdipFillPath, GdipSetPixelOffsetMode,
+    GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath,
+    PixelOffsetModeHalf, SmoothingModeAntiAlias8x8, UnitPixel,
+};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCSTR, PCWSTR};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 
-use crate::control::ControlHub;
-use crate::net::DEFAULT_BIND;
-
-use super::*;
 use super::menu::*;
 use super::widgets::*;
+use super::*;
 
 /// Keyboard focus only. Windows sets `ODS_NOFOCUSRECT` while focus came from the mouse.
 fn keyboard_focus(draw: &DrawItem) -> bool {
@@ -330,7 +322,7 @@ pub(crate) fn subclass_settings(hwnd: HWND) {
         return;
     }
     unsafe {
-        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, settings_proc as usize as isize);
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, settings_proc as *const () as usize as isize);
         if prev != 0 {
             PREV_PROC.store(prev, Ordering::SeqCst);
         }

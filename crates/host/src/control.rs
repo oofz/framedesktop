@@ -28,9 +28,8 @@ pub struct ControlHub {
     pub long_term: Mutex<[u8; 32]>,
     pub session: Mutex<Option<SessionKeys>>,
     pub want_key: Arc<AtomicBool>,
-    pub pair_code: Mutex<Option<PairWindow>>,
+    pair_code: Mutex<Option<PairWindow>>,
     pub settings: Mutex<Settings>,
-    pub cursor_shape_sent: Mutex<u64>,
     /// SteamVR switching machine (V1); the host is authoritative for it.
     pub vr: Mutex<crate::vr::VrMachine>,
 }
@@ -50,7 +49,6 @@ impl ControlHub {
             want_key,
             pair_code: Mutex::new(None),
             settings: Mutex::new(settings),
-            cursor_shape_sent: Mutex::new(0),
             vr: Mutex::new(crate::vr::VrMachine::new()),
         })
     }

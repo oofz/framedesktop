@@ -51,7 +51,7 @@ pub(super) fn decode_sequence(codec: u8, units: &[Vec<u8>]) -> Result<Vec<Vec<u8
         let mut pictures = Vec::new();
         // A failed flat-buffer ProcessOutput still consumes the picture, so
         // ask for the 2D buffer Microsoft's decoder wants straight away.
-        let mut drain = |decoder: &IMFTransform, pictures: &mut Vec<Vec<u8>>| -> Result<()> {
+        let drain = |decoder: &IMFTransform, pictures: &mut Vec<Vec<u8>>| -> Result<()> {
             loop {
                 match pull_2d(decoder, WIDTH, HEIGHT) {
                     Ok((frame, _)) => {

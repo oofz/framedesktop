@@ -77,34 +77,12 @@ pub fn desktop_swapchain_size(
     }
 }
 
-/// Most desktop strips ever submitted for a curved panel.
-/// The curved picture is the shared mesh. This cap remains for the
-/// layer budget if a strip path is used.
-pub const MAX_DESKTOP_STRIPS: usize = framedesktop_protocol::screen::CURVE_COLUMNS;
-
 /// Eye image edge. At least the runtime's recommendation, and as large as
 /// the runtime allows up to 4096 so a curved mesh keeps the desktop sharp.
 pub fn eye_pixels(recommended: u32, max_rect: u32) -> u32 {
     let recommended = recommended.max(1);
     let max_rect = if max_rect < recommended { recommended } else { max_rect };
     recommended.max(max_rect.min(4096))
-}
-
-/// Desktop strip count that keeps one frame within the layer budget:
-/// 1 projection layer + `strips` desktop layers + `optional_layers`
-/// menu/settings/cursor/laser/dot layers must not exceed `max_layers`
-/// (the runtime's `maxLayerCount`; `0` means unknown, treated as 16).
-/// Exceeding it makes `xrEndFrame` fail and must never happen, so the
-/// strip count shrinks whenever an overlay opens.
-pub fn strip_count(curved: bool, optional_layers: usize, max_layers: u32) -> usize {
-    if !curved {
-        return 1;
-    }
-    let max_layers = if max_layers == 0 { 16 } else { max_layers as usize };
-    max_layers
-        .saturating_sub(1)
-        .saturating_sub(optional_layers)
-        .clamp(1, MAX_DESKTOP_STRIPS)
 }
 
 #[cfg(test)]
@@ -168,28 +146,9 @@ mod tests {
     }
 
     #[test]
-    fn strip_count_keeps_every_overlay_inside_the_layer_budget() {
-        // Regression: 12 strips + projection + menu + a newly opened
-        // settings/keyboard panel (plus laser/dot) exceeded the runtime's
-        // 16-layer limit, xrEndFrame failed, and selecting a menu item
-        // killed the client.
-        for optional in 0..=5usize {
-            let strips = strip_count(true, optional, 16);
-            assert!(strips <= MAX_DESKTOP_STRIPS);
-            assert!(1 + strips + optional <= 16, "optional={optional} strips={strips}");
-        }
-        // Five overlays leave ten strips inside a 16-layer frame.
-        // With nothing else open, the panel uses the full strip count.
-        assert_eq!(strip_count(true, 5, 16), 10);
-        assert_eq!(strip_count(true, 0, 16), 15);
-        assert_eq!(strip_count(true, 0, 128), MAX_DESKTOP_STRIPS);
+    fn eye_pixels_clamps_between_recommended_and_4096() {
         assert_eq!(eye_pixels(2160, 4096), 4096);
         assert_eq!(eye_pixels(2160, 1800), 2160);
         assert_eq!(eye_pixels(0, 0), 1);
-        // Flat panels are a single quad; unknown limits fall back to 16.
-        assert_eq!(strip_count(false, 5, 16), 1);
-        assert_eq!(strip_count(true, 5, 0), 10);
-        // A tiny reported limit still yields at least one strip.
-        assert_eq!(strip_count(true, 5, 4), 1);
     }
 }

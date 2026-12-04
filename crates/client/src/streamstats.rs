@@ -65,11 +65,6 @@ pub struct Local {
     pub cap_mbps: Option<u32>,
 }
 
-/// The strip is drawn only while the saved switch is on.
-pub fn revealed(show_stats: bool) -> bool {
-    show_stats
-}
-
 /// Ask the host for a stats reply when the strip is on. Game look already
 /// asks while it is following the host, and that request is the same one.
 pub fn want_poll(show_stats: bool, game_auto: bool) -> bool {
@@ -231,7 +226,6 @@ mod tests {
     fn headset_stats_defaults_off_and_a_frame_updates_the_strip() {
         let settings = ClientSettings::default();
         assert!(!settings.show_stats);
-        assert!(!revealed(settings.show_stats));
         assert!(!want_poll(settings.show_stats, false));
         assert!(!ClientSettings::from_text(&settings.to_text()).show_stats);
 
@@ -246,7 +240,6 @@ mod tests {
 
         let mut settings = settings;
         settings.show_stats = true;
-        assert!(revealed(settings.show_stats));
         assert!(want_poll(settings.show_stats, false), "turning it on asks for the stats reply");
         assert!(ClientSettings::from_text(&settings.to_text()).show_stats);
 

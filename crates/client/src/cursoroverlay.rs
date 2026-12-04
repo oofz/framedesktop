@@ -11,25 +11,6 @@
 //! Panel space: origin at the panel centre, `+X` right, `+Y` up, `+Z`
 //! toward the viewer. UV space: `u` left-to-right, `v` top-to-bottom.
 
-/// Straight-alpha source-over blend of one RGBA pixel over another.
-/// Both pixels and the result are non-premultiplied `[R, G, B, A]`.
-pub fn blend_over(dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
-    let sa = src[3] as f32 / 255.0;
-    let da = dst[3] as f32 / 255.0;
-    let out_a = sa + da * (1.0 - sa);
-    if out_a <= 0.0 {
-        return [0, 0, 0, 0];
-    }
-    let mut out = [0u8; 4];
-    for i in 0..3 {
-        let s = src[i] as f32 / 255.0;
-        let d = dst[i] as f32 / 255.0;
-        out[i] = (((s * sa + d * da * (1.0 - sa)) / out_a) * 255.0).round() as u8;
-    }
-    out[3] = (out_a * 255.0).round() as u8;
-    out
-}
-
 /// A cursor texture built from a host BGRA shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CursorCanvas {
@@ -47,10 +28,9 @@ pub struct CursorCanvas {
     pub hot_y: i32,
 }
 
+#[cfg(test)]
 impl CursorCanvas {
     /// Fraction of the texture covered by the shape, `(w, h)` in `0..=1`.
-    /// A quad must sample only this sub-rectangle, not the whole square,
-    /// or padding shrinks and shifts the cursor and its hotspot.
     pub fn subrect_fraction(&self) -> (f32, f32) {
         if self.tex_size == 0 {
             return (0.0, 0.0);
@@ -58,14 +38,6 @@ impl CursorCanvas {
         (
             self.drawn_w as f32 / self.tex_size as f32,
             self.drawn_h as f32 / self.tex_size as f32,
-        )
-    }
-
-    /// Hotspot location inside the texture, in texture pixels.
-    pub fn hotspot_tex(&self) -> (f32, f32) {
-        (
-            self.hot_x as f32 * self.tex_scale,
-            self.hot_y as f32 * self.tex_scale,
         )
     }
 }
@@ -180,23 +152,6 @@ pub struct CursorPlacement {
     pub up_m: f32,
 }
 
-/// Local surface point of a panel at `(u, v)`, matching the segmented
-/// curved-panel geometry: flat when `curve <= 0`, otherwise wrapped on
-/// a cylinder whose radius interpolates from 10 m down to 1.2 m as
-/// `curve` goes to 1, arc length preserved, centre at `z = 0` and the
-/// edges toward the viewer (`+Z`).
-pub fn surface_point_local(u: f32, v: f32, panel_w_m: f32, panel_h_m: f32, curve: f32) -> (f32, f32, f32) {
-    let u = u.clamp(0.0, 1.0);
-    let y = (0.5 - v.clamp(0.0, 1.0)) * panel_h_m;
-    let curve = if curve.is_finite() { curve.clamp(0.0, 1.0) } else { 0.0 };
-    if curve <= 0.0 || panel_w_m <= 0.0 {
-        return ((u - 0.5) * panel_w_m, y, 0.0);
-    }
-    let radius = 10.0 + (1.2 - 10.0) * curve;
-    let theta = (u - 0.5) * panel_w_m / radius;
-    (radius * theta.sin(), y, radius * (1.0 - theta.cos()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,31 +166,6 @@ mod tests {
             hot_y: 2,
             has_shape: true,
         }
-    }
-
-    // ---- alpha blending ----
-
-    #[test]
-    fn blend_transparent_src_leaves_dst() {
-        assert_eq!(blend_over([10, 20, 30, 255], [200, 100, 50, 0]), [10, 20, 30, 255]);
-        assert_eq!(blend_over([10, 20, 30, 128], [0, 0, 0, 0]), [10, 20, 30, 128]);
-    }
-
-    #[test]
-    fn blend_opaque_src_replaces_dst() {
-        assert_eq!(blend_over([10, 20, 30, 255], [200, 100, 50, 255]), [200, 100, 50, 255]);
-    }
-
-    #[test]
-    fn blend_half_alpha_is_the_midpoint_over_opaque() {
-        // 50% white over black, and 50% black over white.
-        assert_eq!(blend_over([0, 0, 0, 255], [255, 255, 255, 128]), [128, 128, 128, 255]);
-        assert_eq!(blend_over([255, 255, 255, 255], [0, 0, 0, 128]), [127, 127, 127, 255]);
-    }
-
-    #[test]
-    fn blend_both_transparent_is_transparent() {
-        assert_eq!(blend_over([0, 0, 0, 0], [9, 9, 9, 0]), [0, 0, 0, 0]);
     }
 
     // ---- canvas ----
@@ -317,28 +247,5 @@ mod tests {
         assert!(state.placement(1920, 1080, 2.4, 1.35).is_none());
         state.pos = Some((1920, 1080));
         assert_eq!(state.uv(1920, 1080), Some((1.0, 1.0)));
-    }
-
-    // ---- flat / curved surface mapping ----
-
-    #[test]
-    fn flat_surface_point_is_the_panel_plane() {
-        assert_eq!(surface_point_local(0.0, 0.0, 2.4, 1.35, 0.0), (-1.2, 0.675, 0.0));
-        assert_eq!(surface_point_local(1.0, 1.0, 2.4, 1.35, 0.0), (1.2, -0.675, 0.0));
-        assert_eq!(surface_point_local(0.5, 0.5, 2.4, 1.35, 0.0), (0.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn curved_surface_point_wraps_edges_toward_the_viewer() {
-        let centre = surface_point_local(0.5, 0.5, 2.4, 1.35, 1.0);
-        assert_eq!(centre, (0.0, 0.0, 0.0));
-        let left = surface_point_local(0.0, 0.5, 2.4, 1.35, 1.0);
-        let right = surface_point_local(1.0, 0.5, 2.4, 1.35, 1.0);
-        assert!(left.2 > 0.05 && (left.2 - right.2).abs() < 1e-6);
-        assert!((left.0 + right.0).abs() < 1e-6);
-        // Chord is narrower than the arc-length panel width.
-        assert!(right.0 - left.0 < 2.4 && right.0 > 0.0);
-        // Vertical placement is unaffected by the curve.
-        assert_eq!(surface_point_local(0.0, 0.0, 2.4, 1.35, 1.0).1, 0.675);
     }
 }

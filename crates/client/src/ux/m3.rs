@@ -76,10 +76,6 @@ pub const fn palette(light_mode: bool) -> Palette {
 }
 
 impl Palette {
-    pub fn item_colors(self, selected: bool, hovered: bool, rest: Rgb) -> (Rgb, Rgb) {
-        self.item_colors_pressed(selected, hovered, false, rest)
-    }
-
     pub fn item_colors_pressed(self, selected: bool, hovered: bool, pressed: bool, rest: Rgb) -> (Rgb, Rgb) {
         let (container, content) = if selected {
             (self.primary_container, self.on_primary_container)
@@ -95,15 +91,25 @@ impl Palette {
     }
 }
 
+#[cfg(test)]
 pub const SURFACE_CONTAINER: Rgb = DARK.surface_container;
+#[cfg(test)]
 pub const SURFACE_CONTAINER_HIGH: Rgb = DARK.surface_container_high;
+#[cfg(test)]
 pub const SURFACE_CONTAINER_HIGHEST: Rgb = DARK.surface_container_highest;
+#[cfg(test)]
 pub const ON_SURFACE: Rgb = DARK.on_surface;
+#[cfg(test)]
 pub const PRIMARY: Rgb = DARK.primary;
+#[cfg(test)]
 pub const PRIMARY_CONTAINER: Rgb = DARK.primary_container;
+#[cfg(test)]
 pub const ON_PRIMARY_CONTAINER: Rgb = DARK.on_primary_container;
+#[cfg(test)]
 pub const SECONDARY_CONTAINER: Rgb = DARK.secondary_container;
+#[cfg(test)]
 pub const INVERSE_SURFACE: Rgb = DARK.inverse_surface;
+#[cfg(test)]
 pub const ERROR: Rgb = DARK.error;
 
 /// Texture pixels per dp on every headset surface: about 30 pixels a
@@ -130,8 +136,10 @@ pub const BODY_MEDIUM: TypeStyle = TypeStyle { sp: 14.0, medium: false };
 pub const LABEL_LARGE: TypeStyle = TypeStyle { sp: 14.0, medium: true };
 pub const LABEL_MEDIUM: TypeStyle = TypeStyle { sp: 12.0, medium: true };
 
+#[cfg(test)]
 pub const SPACE: [f32; 6] = [4.0, 8.0, 12.0, 16.0, 24.0, 32.0];
 
+#[cfg(test)]
 pub const SHAPE_XS: f32 = 4.0;
 pub const SHAPE_S: f32 = 8.0;
 pub const SHAPE_M: f32 = 12.0;
@@ -144,9 +152,12 @@ pub const HOVER: f32 = 0.08;
 pub const PRESSED: f32 = 0.12;
 
 /// Degrees covered by one dp.
+#[cfg(test)]
 pub const DP_DEG: f32 = 0.0573;
+#[cfg(test)]
 pub const MIN_TARGET_DP: f32 = 48.0;
 /// Smallest ray target, degrees.
+#[cfg(test)]
 pub const MIN_TARGET_DEG: f32 = MIN_TARGET_DP * DP_DEG;
 
 pub fn mix(base: Rgb, over: Rgb, opacity: f32) -> Rgb {
@@ -155,17 +166,15 @@ pub fn mix(base: Rgb, over: Rgb, opacity: f32) -> Rgb {
     [channel(0), channel(1), channel(2)]
 }
 
-pub const fn opaque(color: Rgb) -> [u8; 4] {
-    [color[0], color[1], color[2], 255]
-}
-
 /// Container and content for a list row or bar item. Selected is the
 /// stick focus; hovered is the ray. The ray adds its layer on top.
+#[cfg(test)]
 pub fn item_colors(selected: bool, hovered: bool, rest: Rgb) -> (Rgb, Rgb) {
     item_colors_pressed(selected, hovered, false, rest)
 }
 
 /// `item_colors` with the pressed layer, which only shows under the ray.
+#[cfg(test)]
 pub fn item_colors_pressed(selected: bool, hovered: bool, pressed: bool, rest: Rgb) -> (Rgb, Rgb) {
     let (container, content) = if selected { (PRIMARY_CONTAINER, ON_PRIMARY_CONTAINER) } else { (rest, ON_SURFACE) };
     let layer = match (hovered, pressed) {

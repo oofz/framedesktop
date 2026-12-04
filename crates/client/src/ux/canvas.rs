@@ -43,6 +43,7 @@ fn encode(l: f32) -> u8 {
 }
 
 /// Linear-light mix of two sRGB colours, `t` of the way from `a` to `b`.
+#[cfg(test)]
 pub fn mix_linear(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = t.clamp(0.0, 1.0);
     let table = &lut().to_linear;
@@ -114,10 +115,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn clip(&self) -> [i32; 4] {
-        self.clip
-    }
-
     /// Restrict drawing to `x0..x1`, `y0..y1`, inside the buffer.
     pub fn set_clip(&mut self, clip: [i32; 4]) {
         self.clip = [
@@ -128,10 +125,7 @@ impl<'a> Canvas<'a> {
         ];
     }
 
-    pub fn reset_clip(&mut self) {
-        self.clip = [0, 0, self.width as i32, self.height as i32];
-    }
-
+    #[cfg(test)]
     pub fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
         let o = (y * self.width + x) * 4;
         [self.px[o], self.px[o + 1], self.px[o + 2], self.px[o + 3]]
@@ -163,6 +157,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Blend one pixel with `coverage` of `rgb` at `alpha`.
+    #[cfg(any(windows, test))]
     pub fn blend(&mut self, x: i32, y: i32, rgb: Rgb, alpha: f32, coverage: f32) {
         if !self.inside(x, y) {
             return;
@@ -171,6 +166,7 @@ impl<'a> Canvas<'a> {
         self.put(o, &Ink::new(rgb, alpha), coverage);
     }
 
+    #[cfg(any(windows, test))]
     #[inline]
     fn inside(&self, x: i32, y: i32) -> bool {
         x >= self.clip[0] && x < self.clip[2] && y >= self.clip[1] && y < self.clip[3]
@@ -211,10 +207,6 @@ impl<'a> Canvas<'a> {
                 }
             }
         }
-    }
-
-    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: Rgb, alpha: f32) {
-        self.round_rect(x, y, w, h, 0.0, rgb, alpha);
     }
 
     /// Filled rounded rectangle.
@@ -292,6 +284,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Stroke with round caps.
+    #[cfg(test)]
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgb: Rgb, alpha: f32) {
         let half = width * 0.5;
         let bbox = (x0.min(x1) - half, y0.min(y1) - half, x0.max(x1) + half, y0.max(y1) + half);

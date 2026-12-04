@@ -36,19 +36,6 @@ pub const SHAPE_MONOCHROME: u32 = 1;
 pub const SHAPE_COLOR: u32 = 2;
 pub const SHAPE_MASKED_COLOR: u32 = 4;
 
-/// A converted cursor bitmap plus its hotspot, in source-shape pixels.
-/// The hotspot is the pixel inside the bitmap that sits exactly on the
-/// pointer position; renderers offset the bitmap by it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CursorBitmap {
-    pub width: u32,
-    pub height: u32,
-    pub hot_x: i32,
-    pub hot_y: i32,
-    /// BGRA, `width * height * 4` bytes, straight alpha.
-    pub bgra: Vec<u8>,
-}
-
 /// Convert a captured shape to (width, height, BGRA pixels).
 /// Returns None for empty or malformed shapes.
 pub fn shape_to_bgra(shape_type: u32, width: u32, height: u32, pitch: u32, shape: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
@@ -149,28 +136,6 @@ pub fn shape_to_bgra(shape_type: u32, width: u32, height: u32, pitch: u32, shape
         }
         _ => None,
     }
-}
-
-/// Convert a captured shape and carry its hotspot through unchanged.
-/// The hotspot is clamped into the bitmap so renderers can rely on it
-/// being a pixel of the converted shape (monochrome height is halved).
-pub fn shape_to_bitmap(
-    shape_type: u32,
-    width: u32,
-    height: u32,
-    pitch: u32,
-    shape: &[u8],
-    hot_x: i32,
-    hot_y: i32,
-) -> Option<CursorBitmap> {
-    let (w, h, bgra) = shape_to_bgra(shape_type, width, height, pitch, shape)?;
-    Some(CursorBitmap {
-        width: w,
-        height: h,
-        hot_x: hot_x.clamp(0, (w - 1) as i32),
-        hot_y: hot_y.clamp(0, (h - 1) as i32),
-        bgra,
-    })
 }
 
 #[cfg(test)]
@@ -287,21 +252,6 @@ mod tests {
     #[test]
     fn monochrome_odd_height_is_none() {
         assert!(shape_to_bgra(SHAPE_MONOCHROME, 8, 3, 1, &[0u8; 3]).is_none());
-    }
-
-    #[test]
-    fn hotspot_is_carried_through() {
-        let shape = vec![10, 20, 30, 255, 1, 2, 3, 255];
-        let bmp = shape_to_bitmap(SHAPE_COLOR, 2, 1, 8, &shape, 1, 0).unwrap();
-        assert_eq!((bmp.width, bmp.height, bmp.hot_x, bmp.hot_y), (2, 1, 1, 0));
-        assert_eq!(bmp.bgra, shape);
-    }
-
-    #[test]
-    fn hotspot_is_carried_through_monochrome_halved_height() {
-        let shape = vec![0u8; 4];
-        let bmp = shape_to_bitmap(SHAPE_MONOCHROME, 8, 4, 1, &shape, 3, 1).unwrap();
-        assert_eq!((bmp.width, bmp.height, bmp.hot_x, bmp.hot_y), (8, 2, 3, 1));
     }
 
     #[test]

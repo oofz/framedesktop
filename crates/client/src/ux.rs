@@ -96,31 +96,41 @@ pub mod widgets;
 #[path = "uipanel.rs"]
 pub(crate) mod uipanel;
 
+#[cfg(test)]
 use crate::ui::MenuItem;
 use atlas::{dp_m, BAR_DP, PICKER_DP, SHEET_DP, TOOLS_DP};
 
 /// Minimum angular width of a ray target, degrees (Fitts-style rule).
+#[cfg(test)]
 pub const MIN_TARGET_ANGULAR_DEG: f32 = m3::MIN_TARGET_DEG;
 /// Minimum angular gap between adjacent targets, degrees.
+#[cfg(test)]
 pub const MIN_TARGET_GAP_DEG: f32 = 0.5;
 /// Minimum angular text height, degrees (legibility rule).
+#[cfg(test)]
 pub const MIN_TEXT_ANGULAR_DEG: f32 = 0.35;
 /// Maximum primary actions visible at once (choice-overload rule).
+#[cfg(test)]
 pub const MAX_PRIMARY_ITEMS: usize = 7;
 /// Maximum rows in one settings chunk (grouping rule).
 /// Ten picture controls. The stats switch, Reset, and Back sit outside this cap.
+#[cfg(test)]
 pub const MAX_CHUNK_ROWS: usize = 10;
 /// Hover/selection feedback budget, milliseconds (responsiveness rule).
+#[cfg(test)]
 pub const FEEDBACK_BUDGET_MS: u32 = 100;
 /// Bitrate values are auto-capped at the link ceiling, Mbit/s (error prevention).
+#[cfg(test)]
 pub const LINK_CAP_MBPS: u32 = framedesktop_protocol::rate::LINK_CAP_MBPS;
 
 /// Angular size of `dp` seen from the panel distance, degrees.
+#[cfg(test)]
 pub fn dp_deg(dp: f32) -> f32 {
     2.0 * (dp * 0.0005).atan().to_degrees()
 }
 
 /// Angular width of one bar item, degrees.
+#[cfg(test)]
 pub fn bar_item_angular_deg() -> f32 {
     dp_deg(BAR_DP.0 / MenuItem::ALL.len() as f32)
 }

@@ -33,8 +33,6 @@ pub const PAD_KEY_W: f32 = 128.0;
 pub const PAD_KEY_H: f32 = 64.0;
 pub const PAD_GAP: f32 = 12.0;
 
-pub const ROW_REST: m3::Rgb = m3::SURFACE_CONTAINER_HIGH;
-
 /// One button on the 3x4 pairing number pad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PadKey {

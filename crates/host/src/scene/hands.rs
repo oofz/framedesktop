@@ -1,37 +1,12 @@
-#![allow(unused_imports)]
-use std::ffi::{CStr, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::ffi::CString;
 
-use anyhow::{bail, Context, Result};
-use framedesktop_protocol::{Button, MouseMove, BUTTON_LEFT};
 use openvr_sys as sys;
-use windows::core::{Interface, PCSTR};
-use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-use windows::Win32::Graphics::Direct3D::ID3DBlob;
-use windows::Win32::Graphics::Direct3D::ID3DInclude;
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT,
-    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
-};
 
-use crate::capture::{Capture, CursorFrame};
-use crate::input::{apply_button, apply_mouse, desktop_point, MonitorRect};
-use crate::scene_menu::{format_compact, MenuUpdate, Sample, SceneMenu, ToolMotion, WIDTH_MAX, WIDTH_MIN};
-use crate::scene_panel::{
-    controller_forward, degrees_from_metres, grip_place, hand_span, menu_hit_uv, menu_indices, menu_sheet_mesh,
-    model_matrix, placement_delta, panel_hit_uv, panel_mesh, ray_hit_panel, reveal_band_hit, tool_hit, tool_icons,
-    width_from_hand_span, width_metres, GripGrab, HandSample, PanelRay, PanelTarget, PanelVertex, RayHit, Tool,
-};
-use crate::scene_screens::{self, ScreenPose};
-
-use super::math::*;
-use super::{APP_KEY, EYE_MAX_AXIS, ExtraScreen, FAR_M, GripFollow, MeshKey, NEAR_M};
+use crate::scene_menu::Sample;
+use crate::scene_panel::controller_forward;
 
 use super::beam::*;
+use super::math::*;
 use super::session::*;
 
 /// Left and right controller rays. The pose is the frame pose when it is
@@ -75,7 +50,6 @@ pub(super) fn hand_aims(vr: &Vr, poses: &[sys::TrackedDevicePose_t]) -> [Option<
             } else {
                 continue;
             };
-            let m = tracking.m;
             let (origin, dir) = aim_from_tip(vr, index, &mut state, &tracking);
             let (_, stick_y) = stick_axis(vr, index, &state);
             hands[slot] = Some(HandAim {

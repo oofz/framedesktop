@@ -26,6 +26,7 @@ use super::ffi::{CodecConfig, CodecPicParams};
 // entropyCodingMode (44) and stereoMode (48), before maxNumRefFrames (60).
 const H264_FLAGS: usize = 0;
 const H264_ENABLE_INTRA_REFRESH: u32 = 1 << 10;
+#[cfg(test)]
 const H264_SINGLE_SLICE_INTRA_REFRESH: u32 = 1 << 20;
 const H264_INTRA_REFRESH_PERIOD: usize = 52;
 const H264_INTRA_REFRESH_CNT: usize = 56;
@@ -36,6 +37,7 @@ const H264_FORCE_INTRA_CNT: usize = 16;
 // intra refresh counts after idrPeriod (20), before maxNumRefFramesInDPB (32).
 const HEVC_FLAGS: usize = 16;
 const HEVC_ENABLE_INTRA_REFRESH: u32 = 1 << 8;
+#[cfg(test)]
 const HEVC_SINGLE_SLICE_INTRA_REFRESH: u32 = 1 << 17;
 const HEVC_INTRA_REFRESH_PERIOD: usize = 24;
 const HEVC_INTRA_REFRESH_CNT: usize = 28;
@@ -45,6 +47,7 @@ const HEVC_FORCE_INTRA_CNT: usize = 12;
 /// Default length of a recovery intra wave, in frames. 16 spreads an 829 KB
 /// HEVC keyframe over 16 frames at about 50 KB each (E84 bench). `--dev` may
 /// override with FRAME_DESKTOP_RECOVERY_FRAMES.
+#[cfg(test)]
 pub const DEFAULT_WAVE_FRAMES: u32 = 16;
 
 /// How the next frame should recover from a loss.
@@ -53,10 +56,12 @@ pub enum Plan {
     /// A normal P frame; nothing to recover.
     None,
     /// Invalidate the lost references so the next P avoids them.
+    #[cfg(test)]
     Invalidate,
     /// A gradual decoder refresh over this many frames.
     IntraWave(u32),
     /// A full IDR: connect, resolution change, or a broken decoder.
+    #[cfg(test)]
     Idr,
 }
 
@@ -64,6 +69,7 @@ pub enum Plan {
 /// decoder the client says is broken, needs a full IDR. Otherwise, if the lost
 /// references are known and invalidation is available, invalidate them (one
 /// enlarged P frame); failing that, run an intra wave.
+#[cfg(test)]
 pub fn choose(
     connect_or_resize: bool,
     decoder_broken: bool,

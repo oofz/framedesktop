@@ -372,6 +372,7 @@ pub fn auto_scene_return() -> bool {
 }
 
 /// OpenVR scene-application states. The numbers are `EVRSceneApplicationState`.
+#[cfg(test)]
 pub const SCENE_APP_NONE: u32 = 0;
 pub const SCENE_APP_STARTING: u32 = 1;
 pub const SCENE_APP_QUITTING: u32 = 2;

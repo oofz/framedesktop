@@ -24,6 +24,7 @@ pub fn draw_icon(c: &mut Canvas, x: f32, y: f32, size: f32) {
 }
 
 /// The mark alone on a transparent square of `size` pixels, RGBA.
+#[cfg(any(windows, test))]
 pub fn icon_rgba(size: usize) -> Vec<u8> {
     let mut px = vec![0u8; size * size * 4];
     let mut c = Canvas::new(&mut px, size, size);

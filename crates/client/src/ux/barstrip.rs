@@ -7,7 +7,6 @@ use super::paint::Painter;
 
 /// Space from a bar button's side to its label, in dp. Both modes use this.
 pub const LABEL_PAD: f32 = 6.0;
-const BAR_REST: m3::Rgb = m3::SURFACE_CONTAINER_HIGH;
 
 pub struct Entry<'a> {
     pub title: &'a str,
@@ -16,6 +15,7 @@ pub struct Entry<'a> {
 }
 
 /// Width of one equal bar button. `pad` is the inset on each side.
+#[cfg(any(windows, test))]
 pub fn cell_width(label_widths: &[f32], pad: f32, min_cell: f32) -> f32 {
     let pad = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
     let min_cell = if min_cell.is_finite() { min_cell.max(0.0) } else { 0.0 };
@@ -27,6 +27,7 @@ pub fn cell_width(label_widths: &[f32], pad: f32, min_cell: f32) -> f32 {
 }
 
 /// Label advance in dp at the bar's type size.
+#[cfg(any(windows, test))]
 pub fn label_width_dp(text: &str) -> f32 {
     crate::font::medium().width_f(text, m3::LABEL_LARGE.sp)
 }
