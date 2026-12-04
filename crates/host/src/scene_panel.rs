@@ -28,11 +28,12 @@ pub const BAR_GAP_M: f32 = 0.02;
 pub const TOOLS_GAP_M: f32 = 0.05;
 
 pub use chrome::{
-    bar_center_y, bar_hit_frac, bar_quad, bar_reveal_hit, bar_size_m, menu_hit_uv, menu_sheet_mesh,
-    reveal_band_hit, tool_hit, tools_quad, Tool,
+    bar_center_y, bar_hit_frac, bar_quad, bar_reveal_hit, bar_size_m, menu_hit_uv,
+    menu_hit_uv_along, menu_sheet_mesh, reveal_band_hit, tool_hit, tools_quad, Tool,
 };
 pub use grab::{
-    controller_forward, degrees_from_metres, grip_place, hand_span, placement_delta, ray_hit_panel,
-    width_from_hand_span, GripGrab, HandSample, PanelRay, PanelTarget, RayHit,
+    controller_forward, degrees_from_metres, grip_from_target, grip_place, hand_span, move_place,
+    placement_delta, ray_hit_panel, width_from_hand_span, GripGrab, HandSample, PanelRay,
+    PanelTarget, RayHit,
 };
 pub use mesh::{menu_indices, model_matrix, panel_hit_uv, panel_mesh, width_metres, PanelVertex};

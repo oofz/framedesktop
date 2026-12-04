@@ -111,9 +111,10 @@ pub fn degrees_from_metres(distance_m: f32, width_m: f32) -> f32 {
     2.0 * ratio.atan().to_degrees()
 }
 
-/// Move from the pose frozen in `grab`. Pulling the hand back, toward the
-/// viewer, brings the screen closer. Twisting the aim past a small angle yaws it.
-pub fn grip_place(grab: GripGrab, origin: [f32; 3], hand_yaw: f32) -> PanelTarget {
+/// Move from the pose frozen in `grab`, without rotating yaw. Used by the
+/// Move icon above the screen so sweeping the arm left/right/up/down/in/out
+/// never twists the screen orientation.
+pub fn move_place(grab: GripGrab, origin: [f32; 3]) -> PanelTarget {
     let fallback = PanelTarget {
         x_m: grab.x_m,
         height_m: grab.height_m,
@@ -148,10 +149,37 @@ pub fn grip_place(grab: GripGrab, origin: [f32; 3], hand_yaw: f32) -> PanelTarge
         height_m: center[1] - STANDING_Y,
         distance_m: -center[2],
         tilt_deg: grab.tilt_deg,
-        yaw_deg: yaw_after_twist(grab.yaw_deg, grab.hand_yaw, hand_yaw),
+        yaw_deg: grab.yaw_deg,
         width_m: grab.width_m,
         panel_height_m: fallback.panel_height_m,
     }
+}
+
+/// Snapshot a `GripGrab` directly from the current panel pose and hand origin
+/// (used by the Move tool icon above the panel, whose ray intentionally hits
+/// the tool strip rather than the desktop rectangle below it).
+pub fn grip_from_target(target: PanelTarget, origin: [f32; 3], hand_yaw: f32) -> GripGrab {
+    GripGrab {
+        along: target.distance_m.max(0.05),
+        origin,
+        x_m: target.x_m,
+        height_m: target.height_m,
+        distance_m: target.distance_m,
+        yaw_deg: target.yaw_deg,
+        tilt_deg: target.tilt_deg,
+        width_m: target.width_m,
+        hand_yaw,
+    }
+}
+
+/// Move from the pose frozen in `grab`. Pulling the hand back, toward the
+/// viewer, brings the screen closer. Twisting the aim past a small angle yaws it.
+pub fn grip_place(grab: GripGrab, origin: [f32; 3], hand_yaw: f32) -> PanelTarget {
+    let mut placed = move_place(grab, origin);
+    if origin.iter().all(|value| value.is_finite()) && grab.origin.iter().all(|value| value.is_finite()) {
+        placed.yaw_deg = yaw_after_twist(grab.yaw_deg, grab.hand_yaw, hand_yaw);
+    }
+    placed
 }
 
 fn yaw_after_twist(panel_yaw: f32, hand_yaw_at_grab: f32, hand_yaw: f32) -> f32 {

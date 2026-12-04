@@ -122,20 +122,31 @@ fn layout_hold_matches_the_scene_tools() {
         "a long pull reaches 10 m"
     );
 
-    // Move is the grip: the same pull brings the screen closer, and a sideways hand is gained.
-    let drag = LayoutHold::begin(crate::ui::LayoutTool::Move, 1, origin, forward, &controls);
+    // Move translates left/right, up/down, and closer/further without twisting yaw.
+    let mut start_moved = aimed();
+    start_moved.pose.yaw_deg = 15.0;
+    start_moved.rebuild_screen();
+    let drag = LayoutHold::begin(crate::ui::LayoutTool::Move, 1, origin, forward, &start_moved);
     let mut placed = aimed();
-    drag.step(&mut placed, Vec3::new(0.1, origin.y, -0.4), forward);
-    assert!((placed.pose.x_m - 0.3).abs() < 1e-3, "{}", placed.pose.x_m);
-    drag.step(&mut placed, Vec3::new(0.1, origin.y, -0.4), forward);
-    assert!((placed.pose.x_m - 0.3).abs() < 1e-3, "{}", placed.pose.x_m);
+    placed.pose.yaw_deg = 15.0;
+    placed.rebuild_screen();
+    let twisted = Vec3::new(0.866, 0.0, -0.5); // 60 deg sideways wrist/arm swing
+    drag.step(&mut placed, Vec3::new(0.1, origin.y + 0.08, -0.4), twisted);
+    assert!((placed.pose.x_m - 0.3).abs() < 1e-2, "{}", placed.pose.x_m);
+    assert!((placed.pose.height_m - 0.24).abs() < 1e-2, "{}", placed.pose.height_m);
+    assert_eq!(placed.pose.yaw_deg, 15.0, "Move icon must never rotate yaw");
+    drag.step(&mut placed, Vec3::new(0.1, origin.y + 0.08, -0.4), twisted);
+    assert!((placed.pose.x_m - 0.3).abs() < 1e-2, "{}", placed.pose.x_m);
+    assert_eq!(placed.pose.yaw_deg, 15.0, "Move icon stays yaw-locked on repeated steps");
     let mut closer = aimed();
-    drag.step(&mut closer, Vec3::new(0.0, origin.y, -0.3), forward);
+    let drag_flat = LayoutHold::begin(crate::ui::LayoutTool::Move, 1, origin, forward, &controls);
+    drag_flat.step(&mut closer, Vec3::new(0.0, origin.y, -0.3), twisted);
     assert!(
         closer.pose.distance_m < controls.pose.distance_m - 0.2,
         "{}",
         closer.pose.distance_m
     );
+    assert_eq!(closer.pose.yaw_deg, 0.0, "Move icon pull-in keeps yaw unchanged");
 }
 
 #[test]

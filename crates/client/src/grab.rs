@@ -16,8 +16,8 @@ pub use pose::{
     tool_gain, DISTANCE_TOOL_GAIN, HEIGHT_TOOL_GAIN, PAN_LIMIT_DEG, PAN_TOOL_GAIN_DEG,
 };
 use pose::{
-    aim_yaw, apply_grip_motion, clamp_distance, clamp_height, clamp_width_deg, hand_span,
-    pose_center, pose_orientation, width_from_hand_span, wrap_deg, GripGrab, ScreenPose,
+    aim_yaw, apply_grip_motion, apply_move_motion, clamp_distance, clamp_height, clamp_width_deg,
+    hand_span, pose_center, pose_orientation, width_from_hand_span, wrap_deg, GripGrab, ScreenPose,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -113,7 +113,7 @@ impl LayoutHold {
     }
 
     /// Apply the captured tool from the hand's current pose.
-    pub fn step(&self, controls: &mut Controls, hand: Vec3, dir: Vec3) {
+    pub fn step(&self, controls: &mut Controls, hand: Vec3, _dir: Vec3) {
         let disp = hand.sub(self.origin);
         match self.tool {
             crate::ui::LayoutTool::Distance => {
@@ -134,7 +134,7 @@ impl LayoutHold {
                 controls.pose.yaw_deg = wrap_deg(self.start_yaw_deg + orbit - start_deg);
             }
             crate::ui::LayoutTool::Move => {
-                apply_grip_motion(&mut controls.pose, &self.grab, hand, dir)
+                apply_move_motion(&mut controls.pose, &self.grab, hand)
             }
             crate::ui::LayoutTool::Reset => {}
         }

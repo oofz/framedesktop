@@ -179,7 +179,10 @@ pub(super) fn hand_span(a: Vec3, b: Vec3) -> f32 {
     (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt()
 }
 
-pub(super) fn apply_grip_motion(pose: &mut ScreenPose, grab: &GripGrab, hand: Vec3, dir: Vec3) {
+/// Translate the screen from the pose frozen in `grab` without rotating yaw.
+/// Used by the Move icon above the screen so sweeping the arm sideways never
+/// twists the screen orientation.
+pub(super) fn apply_move_motion(pose: &mut ScreenPose, grab: &GripGrab, hand: Vec3) {
     let center = grab
         .start_center
         .add(grip_shift(grab.normal, grab.origin, hand));
@@ -187,11 +190,15 @@ pub(super) fn apply_grip_motion(pose: &mut ScreenPose, grab: &GripGrab, hand: Ve
     pose.x_m = clamp_x(x_m);
     pose.height_m = clamp_height(height_m);
     pose.distance_m = clamp_distance(distance_m);
-    pose.yaw_deg = yaw_after_twist(grab.start_yaw, grab.hand_yaw, aim_yaw(dir));
     pose.width_deg = clamp_width_deg(crate::screen::angular_for_width(
         grab.width_m,
         pose.distance_m,
     ));
+}
+
+pub(super) fn apply_grip_motion(pose: &mut ScreenPose, grab: &GripGrab, hand: Vec3, dir: Vec3) {
+    apply_move_motion(pose, grab, hand);
+    pose.yaw_deg = yaw_after_twist(grab.start_yaw, grab.hand_yaw, aim_yaw(dir));
 }
 
 /// Plane motion is tripled and depth is quadrupled, with a small depth

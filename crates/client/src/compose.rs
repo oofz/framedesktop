@@ -307,11 +307,12 @@ mod linux {
         up: Vec3,
         normal: Vec3,
         sizes: ui::UiSizes,
+        front_m: f32,
     ) -> xr::CompositionLayerQuad<'a, xr::Vulkan> {
         let center = screen
             .center
             .add(up.scale(screen.height() / 2.0 + ui::ICON_GAP + sizes.icon_h / 2.0))
-            .add(normal.scale(0.02));
+            .add(normal.scale(front_m));
         let rect = uipanel::icon_tex_rect();
         xr::CompositionLayerQuad::new()
             .layer_flags(layer_alpha())
@@ -336,6 +337,7 @@ mod linux {
         up: Vec3,
         normal: Vec3,
         sizes: ui::UiSizes,
+        front_m: f32,
     ) -> xr::CompositionLayerQuad<'a, xr::Vulkan> {
         // Fixed toolbar size (see ux::ui_sizes), centred below the panel —
         // never the desktop panel's own width.
@@ -343,7 +345,7 @@ mod linux {
         let center = screen
             .center
             .add(up.scale(-(screen.height() / 2.0 + ui::BAR_GAP + bar_h / 2.0)))
-            .add(normal.scale(0.02));
+            .add(normal.scale(front_m));
         let rect = uipanel::bar_tex_rect();
         xr::CompositionLayerQuad::new()
             .layer_flags(layer_alpha())

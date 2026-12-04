@@ -19,6 +19,72 @@ pub const CURVE_COLUMNS: usize = 64;
 pub const STRONG_RADIUS: f32 = 1.2;
 /// Radius the curve interpolates away from. `curve == 0` is exactly flat.
 pub const FLAT_RADIUS: f32 = 10.0;
+/// Latched clearance (metres) kept between the settings menu and the nearest
+/// point of the desktop screen behind it so curved edges or pull-in motion
+/// never cut through the sheet.
+pub const SETTINGS_CLEARANCE_M: f32 = 0.08;
+/// Minimum distance (metres) kept between a latched settings sheet and the
+/// viewer so extreme curve/distance combinations never push the menu behind
+/// the user's eyes.
+pub const SETTINGS_MIN_VIEWER_M: f32 = 0.30;
+/// Extra horizontal pad (metres per side) when computing curved-surface bulge
+/// behind a flat overlay so stereo eye separation and small head shifts never
+/// clip the menu's outer edges.
+const CURVE_EDGE_PAD_M: f32 = 0.06;
+
+/// Cylinder radius in metres for `curve` in `0..=1`, or `None` when flat.
+pub fn curve_radius_m(curve: f32) -> Option<f32> {
+    if !curve.is_finite() || curve <= 0.0 {
+        return None;
+    }
+    let c = curve.clamp(0.0, 1.0);
+    Some(FLAT_RADIUS + (STRONG_RADIUS - FLAT_RADIUS) * c)
+}
+
+/// Exact forward `+Z` bulge (metres, toward the viewer) of the curved desktop
+/// surface within `|x| <= overlay_w * 0.5 + CURVE_EDGE_PAD_M`.
+///
+/// Uses the true chord-circle height `R - sqrt(R^2 - x^2)` rather than the arc
+/// approximation `R * (1 - cos(x / R))`, and also accounts for tightly wrapped
+/// panels (`panel_w / (2 R) > pi / 2`) whose outer edges bend back inward in
+/// front of the overlay.
+pub fn curved_surface_front_z(panel_w: f32, overlay_w: f32, curve: f32) -> f32 {
+    let Some(r) = curve_radius_m(curve) else {
+        return 0.0;
+    };
+    if !panel_w.is_finite() || panel_w.abs() <= 1e-6 {
+        return 0.0;
+    }
+    let ow = if overlay_w.is_finite() { overlay_w.abs() } else { 0.0 };
+    let half_x = ow * 0.5 + CURVE_EDGE_PAD_M;
+    let half_arc = (panel_w.abs() * 0.5) / r;
+    if half_arc <= std::f32::consts::FRAC_PI_2 {
+        let x_panel_max = r * half_arc.sin();
+        let x_hit = half_x.min(x_panel_max).min(r);
+        r - (r * r - x_hit * x_hit).max(0.0).sqrt()
+    } else {
+        let clamped_arc = half_arc.min(std::f32::consts::PI);
+        let x_end = r * clamped_arc.sin();
+        if half_arc >= std::f32::consts::PI || half_x >= r || x_end <= half_x {
+            r * (1.0 - clamped_arc.cos())
+        } else {
+            r - (r * r - half_x * half_x).max(0.0).sqrt()
+        }
+    }
+}
+
+/// Latched `+Z` offset (metres in front of the panel centre plane) for a flat
+/// settings sheet of width `overlay_w` in front of a panel of width `panel_w`,
+/// curvature `curve`, at viewing distance `distance_m`.
+pub fn settings_front_z(panel_w: f32, overlay_w: f32, curve: f32, distance_m: f32) -> f32 {
+    let want = curved_surface_front_z(panel_w, overlay_w, curve) + SETTINGS_CLEARANCE_M;
+    if distance_m.is_finite() && distance_m > 0.0 {
+        let max_front = (distance_m - SETTINGS_MIN_VIEWER_M).max(SETTINGS_CLEARANCE_M);
+        want.min(max_front)
+    } else {
+        want
+    }
+}
 /// Tilt, degrees. Negative moves the top edge away from the viewer.
 pub const TILT_MIN: f32 = -40.0;
 /// Tilt, degrees.
@@ -106,5 +172,45 @@ mod tests {
         assert_eq!(step(MIN, -1.0, 1.0), MIN);
         assert_eq!(step(MAX - 1.0, 1.0, 1.0), MAX);
         assert_eq!(step(MIN + 1.0, -1.0, 1.0), MIN);
+    }
+
+    #[test]
+    fn curved_surface_front_z_clears_exact_chord_and_extreme_wrap() {
+        // Flat panel has zero surface bulge and keeps exact latch clearance.
+        assert_eq!(curved_surface_front_z(3.0, 1.2, 0.0), 0.0);
+        assert!((settings_front_z(3.0, 1.2, 0.0, 2.0) - SETTINGS_CLEARANCE_M).abs() < 1e-6);
+
+        // Wide overlay on a tight curve: true cylinder Z at x = 0.80 m with R = 1.2 m is
+        // 1.2 - sqrt(1.44 - 0.64) = 0.3056 m (larger than the arc approx 0.257 m).
+        let r = STRONG_RADIUS;
+        let overlay_w = 1.6;
+        let exact_edge_z = r - (r * r - (overlay_w * 0.5f32).powi(2)).sqrt();
+        let bulge = curved_surface_front_z(2.4, overlay_w, 1.0);
+        assert!(
+            bulge > exact_edge_z,
+            "bulge {bulge} must exceed true chord edge z {exact_edge_z}"
+        );
+        let front = settings_front_z(2.4, overlay_w, 1.0, 2.0);
+        assert!(
+            front >= exact_edge_z + SETTINGS_CLEARANCE_M,
+            "settings front {front} must stay at least {SETTINGS_CLEARANCE_M} m clear of edge {exact_edge_z}"
+        );
+
+        // Extreme wrap where panel_w / (2 R) >= pi (8 m wide at R = 1.2 m): surface
+        // reaches 2 R = 2.4 m toward the viewer and front stays in front of it.
+        let extreme = curved_surface_front_z(8.0, 2.2, 1.0);
+        assert!((extreme - 2.0 * STRONG_RADIUS).abs() < 1e-4, "extreme={extreme}");
+        assert!(settings_front_z(8.0, 2.2, 1.0, 4.0) > 2.0 * STRONG_RADIUS);
+
+        // Very close panel clamps safely in front of viewer without losing minimum clearance.
+        let close = settings_front_z(8.0, 2.2, 1.0, 0.6);
+        assert!((close - (0.6 - SETTINGS_MIN_VIEWER_M)).abs() < 1e-5, "close={close}");
+        let ultra_close = settings_front_z(1.0, 0.4, 0.0, 0.32);
+        assert!((ultra_close - SETTINGS_CLEARANCE_M).abs() < 1e-6, "ultra_close={ultra_close}");
+
+        // Non-finite inputs never produce NaN.
+        assert_eq!(curved_surface_front_z(f32::NAN, 1.0, 0.5), 0.0);
+        assert_eq!(curved_surface_front_z(2.0, 1.0, f32::NAN), 0.0);
+        assert!((settings_front_z(f32::NAN, f32::NAN, f32::NAN, f32::NAN) - SETTINGS_CLEARANCE_M).abs() < 1e-6);
     }
 }

@@ -650,14 +650,14 @@ mod linux {
                 // A hidden menu is not submitted, and neither is a quad whose space is still null.
                 let bar_layer = plan.contains(&submit::QuadId::Menu).then(|| {
                     let (_, up, normal) = aim.chrome.basis();
-                    ui_bar_layer(stage, &aim.chrome, ui_swap_ref, up, normal, aim.ui_sizes)
+                    ui_bar_layer(stage, &aim.chrome, ui_swap_ref, up, normal, aim.ui_sizes, aim.bar_front)
                 });
                 if let Some(layer) = &bar_layer {
                     push_ready_quad(&mut layers, layer);
                 }
                 let icon_layer = plan.contains(&submit::QuadId::Icons).then(|| {
                     let (_, up, normal) = aim.chrome.basis();
-                    ui_icon_layer(stage, &aim.chrome, ui_swap_ref, up, normal, aim.ui_sizes)
+                    ui_icon_layer(stage, &aim.chrome, ui_swap_ref, up, normal, aim.ui_sizes, aim.icon_front)
                 });
                 if let Some(layer) = &icon_layer {
                     push_ready_quad(&mut layers, layer);
@@ -684,8 +684,8 @@ mod linux {
                 }
                 let settings_layer =
                     (plan.contains(&submit::QuadId::Settings) && aim.kb_plane.is_none()).then(|| {
-                        // Slide down from the top edge of the quad over ~200 ms, and sit
-                        // in front of the curved desktop surface at any curve (A4).
+                        // Slide down from the top edge of the quad over ~200 ms, latched cleanly
+                        // in front of the live (possibly curved or pulled-closer) desktop screen.
                         let slide = ui::slide_progress(
                             interaction
                                 .settings_opened_at
@@ -693,12 +693,6 @@ mod linux {
                                 .unwrap_or(1_000.0),
                         );
                         let rect = ui::settings_rect(aim.chrome.width, aim.chrome.height(), aim.ui_sizes);
-                        let front = crate::curve::min_front_offset_m(
-                            aim.chrome.width,
-                            rect.width(),
-                            aim.chrome.curve_amount,
-                        )
-                        .max(0.02);
                         let (_, up, normal) = aim.chrome.basis();
                         ui_settings_layer(
                             stage,
@@ -708,7 +702,7 @@ mod linux {
                             normal,
                             aim.ui_sizes,
                             ui::slide_offset_m(slide, rect.height()),
-                            front,
+                            aim.settings_front,
                         )
                     });
                 if let Some(layer) = &settings_layer {

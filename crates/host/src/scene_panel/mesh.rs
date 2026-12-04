@@ -46,17 +46,6 @@ pub(super) fn surface_point(u: f32, y: f32, width: f32, radius: Option<f32>) -> 
     }
 }
 
-pub(super) fn lift_toward_viewer(pos: [f32; 3], radius: Option<f32>, dist: f32) -> [f32; 3] {
-    let Some(radius) = radius else {
-        return [pos[0], pos[1], pos[2] + dist];
-    };
-    let toward = [-pos[0], 0.0, radius - pos[2]];
-    match normalize(toward) {
-        Some(normal) => add(pos, scale(normal, dist)),
-        None => [pos[0], pos[1], pos[2] + dist],
-    }
-}
-
 /// Panel mesh in local space. `v = 0` is the top edge.
 pub fn panel_mesh(width: f32, height: f32, curve: f32) -> PanelMesh {
     let radius = radius_for(curve);

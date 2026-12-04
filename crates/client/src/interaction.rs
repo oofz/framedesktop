@@ -71,6 +71,9 @@ mod linux {
         pub(crate) chrome: Screen,
         pub(crate) view_distance: f32,
         pub(crate) ui_sizes: ui::UiSizes,
+        pub(crate) settings_front: f32,
+        pub(crate) bar_front: f32,
+        pub(crate) icon_front: f32,
         pub(crate) kb_plane: Option<Screen>,
         pub(crate) aim_point: Option<Vec3>,
         pub(crate) aim_origin: Vec3,
@@ -166,6 +169,7 @@ mod linux {
         pub(crate) fn step_chrome_and_input(
             &mut self,
             hands: &[Hand; 2],
+            head_pos: Vec3,
             dt: f32,
             desk_w: u32,
             desk_h: u32,
@@ -213,6 +217,47 @@ mod linux {
             );
             let view_distance = (chrome.center.x.powi(2) + chrome.center.z.powi(2)).sqrt().clamp(0.4, 10.0);
             let ui_sizes = ux::ui_sizes(view_distance);
+            let (chrome_right, chrome_up, chrome_normal) = chrome.basis();
+            let (live_right, live_up, live_normal) = controls.screen.basis();
+            let cv = |v: Vec3| crate::curve::Vec3::new(v.x, v.y, v.z);
+            let settings_rect = ui::settings_rect(chrome.width, chrome.height(), ui_sizes);
+            let latch_front = |overlay_w: f32, clearance: f32| {
+                crate::curve::latched_front_offset_m(
+                    cv(chrome.center),
+                    cv(chrome_right),
+                    cv(chrome_normal),
+                    chrome.width,
+                    chrome.curve_amount,
+                    cv(controls.screen.center),
+                    cv(live_right),
+                    cv(live_up),
+                    cv(live_normal),
+                    controls.screen.width,
+                    controls.screen.height(),
+                    controls.screen.curve_amount,
+                    overlay_w,
+                    clearance,
+                    cv(head_pos),
+                )
+            };
+            let settings_front = latch_front(
+                settings_rect.width(),
+                framedesktop_protocol::screen::SETTINGS_CLEARANCE_M,
+            );
+            let bar_front = latch_front(ui_sizes.bar_w, 0.02);
+            let icon_front = latch_front(ui_sizes.icon_w, 0.02);
+            let settings_plane = Screen {
+                center: chrome.center.add(chrome_normal.scale(settings_front)),
+                ..chrome
+            };
+            let bar_plane = Screen {
+                center: chrome.center.add(chrome_normal.scale(bar_front)),
+                ..chrome
+            };
+            let icon_plane = Screen {
+                center: chrome.center.add(chrome_normal.scale(icon_front)),
+                ..chrome
+            };
             let kb_plane = self
                 .keyboard_open
                 .then(|| ux::kbplace::place(&chrome, ui_sizes.bar_h, view_distance));
@@ -243,31 +288,37 @@ mod linux {
                         continue;
                     }
                     let dir = hand.dir;
-                    let local = grab::plane_local(&chrome, hand.origin, dir);
-                    let (lx, ly) = local.map(|(lx, ly, _)| (lx, ly)).unwrap_or((f32::NAN, f32::NAN));
                     let panel_w = chrome.width;
                     let panel_h = chrome.height();
-                    let (chrome_right, chrome_up, chrome_normal) = chrome.basis();
-                    let chrome_point = |lift: f32| {
-                        chrome
+                    let icon_local = grab::plane_local(&icon_plane, hand.origin, dir);
+                    let (ilx, ily) = icon_local.map(|(lx, ly, _)| (lx, ly)).unwrap_or((f32::NAN, f32::NAN));
+                    let bar_local = grab::plane_local(&bar_plane, hand.origin, dir);
+                    let (blx, bly) = bar_local.map(|(lx, ly, _)| (lx, ly)).unwrap_or((f32::NAN, f32::NAN));
+                    let settings_local = ui
+                        .settings_open
+                        .then(|| grab::plane_local(&settings_plane, hand.origin, dir))
+                        .flatten();
+                    let (slx, sly) = settings_local.map(|(lx, ly, _)| (lx, ly)).unwrap_or((f32::NAN, f32::NAN));
+                    let plane_point = |plane: &Screen, lx: f32, ly: f32, lift: f32| {
+                        plane
                             .center
                             .add(chrome_right.scale(lx))
                             .add(chrome_up.scale(ly))
                             .add(chrome_normal.scale(lift))
                     };
-                    if ui::bar_reveal_rect(panel_w, panel_h, ui_sizes).contains(lx, ly) {
+                    if ui::bar_reveal_rect(panel_w, panel_h, ui_sizes).contains(blx, bly) {
                         near_bar = true;
                     }
-                    if ui::icon_reveal_rect(panel_h, ui_sizes).contains(lx, ly) {
+                    if ui::icon_reveal_rect(panel_h, ui_sizes).contains(ilx, ily) {
                         near_icons = true;
                     }
                     if !self.keyboard_open {
-                        if let Some(tool) = ui::icon_hit(lx, ly, panel_h, ui_sizes) {
+                        if let Some(tool) = ui::icon_hit(ilx, ily, panel_h, ui_sizes) {
                             icon_hit_now = Some(tool);
                             aim_hand = index;
                             aim_origin = hand.origin;
                             aim_dir = dir;
-                            aim_point = Some(chrome_point(0.02));
+                            aim_point = Some(plane_point(&icon_plane, ilx, ily, 0.008));
                             break;
                         }
                     }
@@ -279,13 +330,25 @@ mod linux {
                         aim_point = Some(ux::kbplace::point(plane, kx, ky, 0.01));
                         break;
                     }
-                    let hit = ui::hit_test(lx, ly, panel_w, panel_h, ui.settings_open, ui_sizes);
-                    if hit.is_some() {
-                        ui_hit = hit;
+                    if ui.settings_open {
+                        if let Some(hit @ Hit::Settings { .. }) =
+                            ui::hit_test(slx, sly, panel_w, panel_h, true, ui_sizes)
+                        {
+                            ui_hit = Some(hit);
+                            aim_hand = index;
+                            aim_origin = hand.origin;
+                            aim_dir = dir;
+                            aim_point = Some(plane_point(&settings_plane, slx, sly, 0.008));
+                            break;
+                        }
+                    }
+                    let bar_hit = ui::hit_test(blx, bly, panel_w, panel_h, false, ui_sizes);
+                    if bar_hit.is_some() {
+                        ui_hit = bar_hit;
                         aim_hand = index;
                         aim_origin = hand.origin;
                         aim_dir = dir;
-                        aim_point = Some(chrome_point(0.01));
+                        aim_point = Some(plane_point(&bar_plane, blx, bly, 0.008));
                         break;
                     }
                     // A key press owns its hand until the trigger lets go.
@@ -314,11 +377,18 @@ mod linux {
                             break;
                         }
                     }
-                    if (near_bar || near_icons) && local.is_some() {
+                    if near_icons && icon_local.is_some() {
                         aim_hand = index;
                         aim_origin = hand.origin;
                         aim_dir = dir;
-                        aim_point = Some(chrome_point(0.02));
+                        aim_point = Some(plane_point(&icon_plane, ilx, ily, 0.008));
+                        break;
+                    }
+                    if near_bar && bar_local.is_some() {
+                        aim_hand = index;
+                        aim_origin = hand.origin;
+                        aim_dir = dir;
+                        aim_point = Some(plane_point(&bar_plane, blx, bly, 0.008));
                         break;
                     }
                 }
@@ -346,35 +416,33 @@ mod linux {
                 hold.step(controls, hand.origin, hand.dir);
                 aim_origin = hand.origin;
                 aim_dir = hand.dir;
-                if let Some((lx, ly, _)) = grab::plane_local(&chrome, hand.origin, hand.dir) {
-                    let (right, up, normal) = chrome.basis();
+                if let Some((lx, ly, _)) = grab::plane_local(&icon_plane, hand.origin, hand.dir) {
                     aim_point = Some(
-                        chrome
+                        icon_plane
                             .center
-                            .add(right.scale(lx))
-                            .add(up.scale(ly))
-                            .add(normal.scale(0.02)),
+                            .add(chrome_right.scale(lx))
+                            .add(chrome_up.scale(ly))
+                            .add(chrome_normal.scale(0.008)),
                     );
                 }
             } else if let Some((row, hand_index)) = self.sheet_drag {
                 let hand = hands[hand_index];
                 aim_origin = hand.origin;
                 aim_dir = hand.dir;
-                if let Some((lx, ly, _)) = grab::plane_local(&chrome, hand.origin, hand.dir) {
-                    let rect = ui::settings_rect(chrome.width, chrome.height(), ui_sizes);
+                if let Some((lx, ly, _)) = grab::plane_local(&settings_plane, hand.origin, hand.dir) {
+                    let rect = settings_rect;
                     let frac = ((lx - rect.min_x) / rect.width().max(0.001)).clamp(0.0, 1.0);
                     let hit = Hit::Settings {
                         index: row.sheet_index().unwrap_or(0),
                         row,
                         slider_pos: Some(ui::drag_position(row, frac)),
                     };
-                    let (right, up, normal) = chrome.basis();
                     aim_point = Some(
-                        chrome
+                        settings_plane
                             .center
-                            .add(right.scale(lx))
-                            .add(up.scale(ly))
-                            .add(normal.scale(0.02)),
+                            .add(chrome_right.scale(lx))
+                            .add(chrome_up.scale(ly))
+                            .add(chrome_normal.scale(0.008)),
                     );
                     let action = ui.apply_slider_hit(hit);
                     apply_ui_action(
@@ -605,6 +673,9 @@ mod linux {
                 chrome,
                 view_distance,
                 ui_sizes,
+                settings_front,
+                bar_front,
+                icon_front,
                 kb_plane,
                 aim_point,
                 aim_origin,

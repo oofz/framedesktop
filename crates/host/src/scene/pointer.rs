@@ -12,15 +12,15 @@ use crate::scene_menu::{
     PAN_TOOL_GAIN_DEG,
 };
 use crate::scene_panel::{
-    degrees_from_metres, grip_place, menu_hit_uv, model_matrix, panel_hit_uv, placement_delta,
-    ray_hit_panel, reveal_band_hit, tool_hit, GripGrab, HandSample, PanelRay, Tool,
+    degrees_from_metres, grip_from_target, menu_hit_uv, menu_hit_uv_along, model_matrix, move_place,
+    panel_hit_uv, placement_delta, ray_hit_panel, reveal_band_hit, tool_hit, GripGrab, HandSample,
+    PanelRay, Tool,
 };
 use crate::scene_screens;
 
 use super::beam::HandAim;
 use super::extras::{closest_extra_point, extra_tool, raw_extra_hit};
-use super::grips::{extra_pixels, grab_from_ray, panel_target};
-use super::hands::aim_yaw;
+use super::grips::{extra_pixels, panel_target};
 use super::icons::tool_code;
 use super::math::{local_ray, ray_point, sub3, unit3};
 use super::panel_metres;
@@ -227,17 +227,10 @@ pub(super) fn drive_pointers(
                 continue;
             }
             let grip = if code == 1 {
-                grab_from_ray(
-                    panel_target(px_w, px_h, menu),
-                    PanelRay { origin: hand.origin, dir: hand.dir },
-                    hand.yaw,
-                )
+                Some(grip_from_target(panel_target(px_w, px_h, menu), hand.origin, hand.yaw))
             } else {
                 None
             };
-            if code == 1 && grip.is_none() {
-                continue;
-            }
             *tool_hold = Some(ToolHold {
                 slot,
                 code,
@@ -250,6 +243,7 @@ pub(super) fn drive_pointers(
     }
 
     let mut menu_at = [None; 2];
+    let mut reach = [None; 2];
     let mut desk_at: [Option<(i32, i32)>; 2] = [None, None];
     let mut soft_dir: [Option<[f32; 3]>; 2] = [None, None];
     let mut aimed = [false; 2];
@@ -302,9 +296,10 @@ pub(super) fn drive_pointers(
             aimed[slot] = true;
         }
         if open_t > 0.001 {
-            if let Some(uv) = menu_hit_uv(origin, dir, open_t, panel_w, panel_h, menu.curve, menu.distance) {
+            if let Some((u, v, along)) = menu_hit_uv_along(origin, dir, open_t, panel_w, panel_h, menu.curve, menu.distance) {
                 if owner != Some(slot) {
-                    menu_at[slot] = Some(uv);
+                    menu_at[slot] = Some((u, v));
+                    reach[slot] = Some(along);
                     aimed[slot] = true;
                 }
             }
@@ -364,7 +359,6 @@ pub(super) fn drive_pointers(
     let mut mouse_capture = capture;
     let mut mouse_w = px_w;
     let mut mouse_h = px_h;
-    let mut reach = [None; 2];
     if let Some((index, slot, px, along)) = closest_extra_point(extras, hands, &soft_dir) {
         let primary_along = hands
             .iter()
@@ -440,11 +434,9 @@ pub(super) fn step_hold(menu: &mut SceneMenu, hold: &mut ToolHold, origin: [f32;
         3 => menu.apply_tool_motion(ToolMotion::Pan, gained(2, PAN_TOOL_GAIN_DEG)),
         1 => {
             let Some(grab) = hold.grip else { return false };
-            let moved = grip_place(grab, origin, aim_yaw(dir));
+            let moved = move_place(grab, origin);
             let width = degrees_from_metres(moved.distance_m, grab.width_m);
-            let placed = menu.apply_grip_pose(moved.x_m, moved.height_m, moved.distance_m, width);
-            let yawed = menu.set_yaw(moved.yaw_deg);
-            placed || yawed
+            menu.apply_grip_pose(moved.x_m, moved.height_m, moved.distance_m, width)
         }
         _ => false,
     }
@@ -823,5 +815,31 @@ mod tests {
 
         // Switching hands resets click state so a left-hand click never snaps to a right-hand click.
         assert_eq!(stabilize_desktop_hit(&mut pointer, Some(0), Some((905, 505)), true, dt, h), Some((905, 505)));
+    }
+
+    #[test]
+    fn move_tool_hold_translates_without_yaw_and_captures_above_panel() {
+        let mut menu = SceneMenu::default();
+        menu.yaw_deg = 12.0;
+        let target = panel_target(1920, 1080, &menu);
+        // Ray aimed at the Move icon above the top edge of the screen misses the panel rectangle...
+        let above_dir = unit3([0.0, target.panel_height_m * 0.5 + 0.15, -target.distance_m]).unwrap();
+        assert!(ray_hit_panel(target, PanelRay { origin: [0.0, crate::scene_panel::STANDING_Y, 0.0], dir: above_dir }).is_none());
+        // ...but grip_from_target still captures the Move hold cleanly.
+        let start_origin = [0.0, 1.2, -0.4];
+        let mut hold = ToolHold {
+            slot: 1,
+            code: 1,
+            prev: HandSample { origin: start_origin, forward: above_dir },
+            travel: [0.0; 3],
+            grip: Some(grip_from_target(target, start_origin, 0.0)),
+        };
+        // Sweep hand far right and twist aim 60 degrees sideways: screen moves right, yaw stays 12.0.
+        let twisted_dir = unit3([0.866, 0.0, -0.5]).unwrap();
+        let changed = step_hold(&mut menu, &mut hold, [0.25, 1.35, -0.4], twisted_dir, 1920, 1080);
+        assert!(changed);
+        assert!(menu.x_m > 0.5, "x_m={}", menu.x_m);
+        assert!(menu.height > 0.3, "height={}", menu.height);
+        assert_eq!(menu.yaw_deg, 12.0, "Move tool must never rotate screen yaw");
     }
 }

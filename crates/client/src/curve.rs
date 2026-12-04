@@ -214,17 +214,88 @@ pub fn panel_grid(width: f32, height: f32, curve: f32, cols: usize, rows: usize)
 /// Minimum distance (metres, along the panel normal) a flat overlay
 /// panel of `overlay_w` must sit in front of the desktop panel centre
 /// plane so that every point of it is nearer the viewer than the curved
-/// desktop surface behind it, plus a safety margin. Flat desktop: just
-/// the margin.
+/// desktop surface behind it, plus the shared latched clearance.
+#[cfg(test)]
 pub fn min_front_offset_m(panel_w: f32, overlay_w: f32, curve: f32) -> f32 {
-    const MARGIN: f32 = 0.01;
-    let Some(radius) = radius_for(curve) else {
-        return MARGIN;
+    framedesktop_protocol::screen::curved_surface_front_z(panel_w, overlay_w, curve)
+        + framedesktop_protocol::screen::SETTINGS_CLEARANCE_M
+}
+
+/// Latched `+Z` offset along `chrome_normal` so a flat overlay of width
+/// `overlay_w` anchored on `chrome` stays at least `clearance_m` in front of
+/// BOTH `chrome`'s curved surface AND the live desktop screen surface (even
+/// when the user pulls the screen closer, increases curve, tilts, or resizes
+/// it while the menu is open). Clamps safely in front of `head_pos`.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn latched_front_offset_m(
+    chrome_center: Vec3,
+    chrome_right: Vec3,
+    chrome_normal: Vec3,
+    chrome_w: f32,
+    chrome_curve: f32,
+    live_center: Vec3,
+    live_right: Vec3,
+    live_up: Vec3,
+    live_normal: Vec3,
+    live_w: f32,
+    live_h: f32,
+    live_curve: f32,
+    overlay_w: f32,
+    clearance_m: f32,
+    head_pos: Vec3,
+) -> f32 {
+    let clearance = if clearance_m.is_finite() { clearance_m.max(0.01) } else { 0.08 };
+    let ow = if overlay_w.is_finite() { overlay_w.abs() } else { 0.0 };
+    let base = framedesktop_protocol::screen::curved_surface_front_z(chrome_w, ow, chrome_curve)
+        + clearance;
+    let live_advance = live_center.sub(chrome_center).dot(chrome_normal);
+    let live_analytic = if live_advance.is_finite() {
+        live_advance
+            + framedesktop_protocol::screen::curved_surface_front_z(live_w, ow, live_curve)
+            + clearance
+    } else {
+        base
     };
-    // Surface depth toward the viewer at the overlay's edge (the
-    // deepest surface point the overlay has to clear).
-    let half_angle = (overlay_w.min(panel_w) * 0.5) / radius;
-    radius * (1.0 - half_angle.cos()) + MARGIN
+
+    // Sample the live curved/tilted surface in world space and project into
+    // `chrome`'s frame so any tilt, yaw, resize, pull-in, or curve change is
+    // cleared with exact geometry.
+    let live_radius = radius_for(clamp_curve(live_curve));
+    let half_x = ow * 0.5 + 0.08;
+    let half_h = if live_h.is_finite() { live_h.abs() * 0.5 } else { 0.0 };
+    let lw = if live_w.is_finite() { live_w.abs() } else { 0.0 };
+    let mut max_live_z = f32::NEG_INFINITY;
+    const SAMPLES: usize = 24;
+    for col in 0..=SAMPLES {
+        let u = col as f32 / SAMPLES as f32;
+        for y in [-half_h, 0.0, half_h] {
+            let local = surface_point(u, y, lw, live_radius);
+            let world = live_center
+                .add(live_right.scale(local.x))
+                .add(live_up.scale(local.y))
+                .add(live_normal.scale(local.z));
+            let rel = world.sub(chrome_center);
+            let cx = rel.dot(chrome_right);
+            let cz = rel.dot(chrome_normal);
+            if cx.is_finite() && cz.is_finite() && cx.abs() <= half_x {
+                max_live_z = max_live_z.max(cz);
+            }
+        }
+    }
+    let mut want = base.max(live_analytic);
+    if max_live_z.is_finite() {
+        want = want.max(max_live_z + clearance);
+    }
+    // Keep the latched overlay safely in front of the user's head even if the
+    // screen is pulled right up to the viewer's face.
+    let head_dist = head_pos.sub(chrome_center).dot(chrome_normal);
+    if head_dist.is_finite() && head_dist > 0.0 {
+        let max_front = (head_dist - framedesktop_protocol::screen::SETTINGS_MIN_VIEWER_M)
+            .max(clearance);
+        want = want.min(max_front);
+    }
+    want
 }
 
 /// Local-space surface point at arc parameter `u` and vertical `y`.
@@ -464,27 +535,81 @@ mod tests {
     fn front_offset_clears_the_curved_surface_at_every_corner() {
         // An overlay (settings) panel of this width, placed flat at the
         // returned offset, must have all four corners nearer the viewer
-        // (+Z local) than the desktop surface behind those same (x, y).
-        for curve in [0.0f32, 0.35, 1.0] {
-            let offset = min_front_offset_m(W, 1.1, curve);
-            let radius = radius_for(curve);
-            for sx in [-0.55f32, 0.55] {
-                for sy in [-0.3f32, 0.3] {
+        // (+Z local) than the TRUE curved desktop surface behind those same x.
+        for overlay_w in [1.1f32, 1.6] {
+            for curve in [0.0f32, 0.35, 1.0] {
+                let offset = min_front_offset_m(W, overlay_w, curve);
+                let radius = radius_for(curve);
+                let half = overlay_w * 0.5;
+                for sx in [-half, half] {
                     let surface_z = match radius {
                         None => 0.0,
-                        Some(r) => {
-                            let theta = sx / r;
-                            (r * theta.sin(), r * (1.0 - theta.cos())).1
-                        }
+                        Some(r) => r - (r * r - sx * sx).max(0.0).sqrt(),
                     };
-                    let _ = sy;
-                    assert!(offset > surface_z, "curve {curve} corner x {sx}: offset {offset} vs surface {surface_z}");
+                    assert!(
+                        offset >= surface_z + framedesktop_protocol::screen::SETTINGS_CLEARANCE_M - 1e-4,
+                        "w={overlay_w} curve={curve} corner x={sx}: offset={offset} vs true surface_z={surface_z}"
+                    );
                 }
             }
         }
-        // More curve needs strictly more offset; flat needs only margin.
+        // More curve needs strictly more offset; flat needs the latched clearance.
         assert!(min_front_offset_m(W, 1.1, 1.0) > min_front_offset_m(W, 1.1, 0.35));
-        approx(min_front_offset_m(W, 1.1, 0.0), 0.01, EPS);
+        approx(
+            min_front_offset_m(W, 1.1, 0.0),
+            framedesktop_protocol::screen::SETTINGS_CLEARANCE_M,
+            EPS,
+        );
+    }
+
+    #[test]
+    fn latched_front_offset_tracks_live_pull_in_curve_and_tilt() {
+        let right = Vec3::new(1.0, 0.0, 0.0);
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        let normal = Vec3::new(0.0, 0.0, 1.0);
+        let chrome_center = Vec3::new(0.0, 1.4, -2.1);
+        let head = Vec3::new(0.0, 1.4, 0.0);
+        let clearance = framedesktop_protocol::screen::SETTINGS_CLEARANCE_M;
+
+        // Still flat screen stays cleanly at clearance.
+        let still = latched_front_offset_m(
+            chrome_center, right, normal, 3.0, 0.0,
+            chrome_center, right, up, normal, 3.0, 1.7, 0.0,
+            1.13, clearance, head,
+        );
+        approx(still, clearance, EPS);
+
+        // Pulling live screen 0.9 m closer latches the settings menu 0.9 m + clearance forward.
+        let pulled_center = Vec3::new(0.0, 1.4, -1.2);
+        let pulled = latched_front_offset_m(
+            chrome_center, right, normal, 3.0, 0.0,
+            pulled_center, right, up, normal, 3.0, 1.7, 0.0,
+            1.13, clearance, head,
+        );
+        assert!(pulled >= 0.9 + clearance - 1e-4, "pulled={pulled}");
+        assert!(pulled <= 2.1 - framedesktop_protocol::screen::SETTINGS_MIN_VIEWER_M + 1e-4);
+
+        // Curving the live screen while chrome stayed flat pushes the menu ahead of the curved edges.
+        let curved = latched_front_offset_m(
+            chrome_center, right, normal, 3.0, 0.0,
+            chrome_center, right, up, normal, 3.0, 1.7, 1.0,
+            1.13, clearance, head,
+        );
+        let true_edge = STRONG_RADIUS - (STRONG_RADIUS * STRONG_RADIUS - (1.13f32 * 0.5).powi(2)).sqrt();
+        assert!(curved > true_edge + clearance, "curved={curved} vs edge={true_edge}");
+
+        // Tilting the live screen forward pushes the menu past the protruding top/bottom edge.
+        let tilt = 30.0f32.to_radians();
+        let (st, ct) = tilt.sin_cos();
+        let tilted_up = Vec3::new(0.0, ct, -st);
+        let tilted_normal = Vec3::new(0.0, st, ct);
+        let tilted = latched_front_offset_m(
+            chrome_center, right, normal, 3.0, 0.0,
+            chrome_center, right, tilted_up, tilted_normal, 3.0, 1.7, 0.0,
+            1.13, clearance, head,
+        );
+        let edge_protrusion = (1.7 * 0.5) * st;
+        assert!(tilted >= edge_protrusion + clearance - 1e-3, "tilted={tilted} vs {edge_protrusion}");
     }
 
     #[test]

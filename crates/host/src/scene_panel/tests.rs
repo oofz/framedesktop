@@ -1,4 +1,4 @@
-use super::chrome::{sheet_top_anchor, tool_icons};
+use super::chrome::{menu_front_z, sheet_top_anchor, tool_icons};
 use super::mesh::{panel_center, radius_for, surface_point};
 use super::*;
 
@@ -268,4 +268,64 @@ fn grip_place_pulls_the_screen_closer_and_ignores_a_small_twist() {
     assert!((still.height_m - 0.6).abs() < 1e-3);
     assert!((still.distance_m - 4.0).abs() < 1e-3);
     assert!(still.yaw_deg.abs() < 1e-4);
+}
+
+#[test]
+fn move_place_translates_without_rotating_yaw() {
+    let grab = grip_from_target(
+        PanelTarget {
+            x_m: 0.0,
+            height_m: 0.0,
+            distance_m: 3.0,
+            tilt_deg: 0.0,
+            yaw_deg: 15.0,
+            width_m: 2.0,
+            panel_height_m: 1.0,
+        },
+        [0.0, 1.2, -0.5],
+        0.0,
+    );
+    let moved = move_place(grab, [0.25, 1.35, -0.3]);
+    assert!(moved.x_m > 0.5, "moved sideways: {}", moved.x_m);
+    assert!(moved.height_m > 0.3, "moved vertically: {}", moved.height_m);
+    assert!(moved.distance_m < grab.distance_m - 0.2, "pulled closer: {}", moved.distance_m);
+    assert_eq!(moved.yaw_deg, 15.0, "Move icon never changes screen yaw");
+}
+
+#[test]
+fn latched_settings_menu_clears_curved_and_close_screens_at_every_vertex() {
+    for (width, height, curve, distance) in [
+        (2.4f32, 1.2f32, 0.0f32, 2.0f32),
+        (8.0, 3.3, 0.45, 4.0),
+        (3.5, 1.9, 1.0, 2.0),
+        (1.4, 0.8, 1.0, 0.7),
+        (8.0, 4.5, 1.0, 4.0),
+    ] {
+        let front = menu_front_z(width, height, curve, distance);
+        let sheet = menu_sheet_mesh(width, height, curve, 1.0, distance);
+        let panel = panel_mesh(width, height, curve);
+        let min_sheet_x = sheet.vertices.iter().map(|v| v.pos[0]).fold(f32::INFINITY, f32::min);
+        let max_sheet_x = sheet.vertices.iter().map(|v| v.pos[0]).fold(f32::NEG_INFINITY, f32::max);
+        for v in &sheet.vertices {
+            assert!((v.pos[2] - front).abs() < 1e-5, "flat latched plane");
+        }
+        // Every desktop panel vertex behind the settings sheet must sit strictly behind front_z.
+        for pv in &panel.vertices {
+            if pv.pos[0] >= min_sheet_x && pv.pos[0] <= max_sheet_x {
+                assert!(
+                    front > pv.pos[2] + 0.04,
+                    "curve={curve} d={distance} w={width}: menu z {front} must clear panel z {} at x={}",
+                    pv.pos[2],
+                    pv.pos[0],
+                );
+            }
+        }
+        // Raycast hits at the exact latched front plane.
+        let mid_y = (sheet.vertices[0].pos[1] + sheet.vertices[COLUMNS + 1].pos[1]) * 0.5;
+        let ray_z = front + 1.0;
+        let (u, v, along) = menu_hit_uv_along([0.0, mid_y, ray_z], [0.0, 0.0, -1.0], 1.0, width, height, curve, distance)
+            .expect("latched menu hit");
+        assert!((u - 0.5).abs() < 1e-3 && (v - 0.5).abs() < 1e-3, "uv=({u},{v})");
+        assert!((along - 1.0).abs() < 1e-3, "along={along} should match ray_z - front_z");
+    }
 }

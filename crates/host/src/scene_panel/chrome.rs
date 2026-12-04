@@ -1,7 +1,7 @@
 //! Menu bar, movement tools strip, reveal band, and sliding settings sheet
 //! geometry and ray hit testing in panel-local space.
 
-use super::mesh::{add, cross, dot, lift_toward_viewer, panel_top, radius_for, scale, sub, surface_point, PanelMesh, PanelVertex};
+use super::mesh::{add, normalize, panel_top, scale, PanelMesh, PanelVertex};
 use super::{BAR_GAP_M, COLUMNS, MENU_FRONT_M, REVEAL_BAND_M, TOOLS_GAP_M};
 
 /// Bar width and height in metres at `distance_m`.
@@ -101,27 +101,33 @@ pub fn tool_hit(origin: [f32; 3], dir: [f32; 3], width_m: f32, height_m: f32, di
     best.map(|(_, tool)| tool)
 }
 
-/// Menu sheet on the same cylinder as the desktop. `open_t = 0` sits entirely
-/// above the panel. `open_t = 1` covers the top of the panel. Each vertex is
-/// [`MENU_FRONT_M`] in front of the desktop surface, toward the viewer.
+/// Local `+Z` distance (metres toward the viewer) where the flat settings
+/// sheet is latched so it always clears the desktop surface across its full
+/// width even when curved or pulled closer.
+#[cfg(test)]
+pub fn menu_front_z(panel_w: f32, panel_h: f32, curve: f32, distance_m: f32) -> f32 {
+    let (menu_w, _) = menu_sheet_size(panel_w, panel_h);
+    framedesktop_protocol::screen::settings_front_z(panel_w, menu_w, curve, distance_m)
+}
+
+/// Flat settings menu sheet latched cleanly in front of the desktop surface at
+/// [`menu_front_z`]. `open_t = 0` sits entirely above the panel; `open_t = 1`
+/// covers the top of the panel. Keeps the `(COLUMNS + 1) * 2` vertex layout so
+/// the GPU sheet buffers stay fixed-size.
 pub fn menu_sheet_mesh(panel_w: f32, panel_h: f32, curve: f32, open_t: f32, distance_m: f32) -> PanelMesh {
     let (menu_w, menu_h) = menu_sheet_size(panel_w, panel_h);
     let y_center = sheet_center_y(open_t, panel_h, menu_h, distance_m);
     let y_top = y_center + menu_h * 0.5;
     let y_bot = y_center - menu_h * 0.5;
-    let panel_w = if panel_w.is_finite() { panel_w.abs().max(1e-4) } else { 1e-4 };
-    let span = (menu_w / panel_w).clamp(0.0, 1.0);
-    let u_left = 0.5 - span * 0.5;
-    let radius = radius_for(curve);
+    let front_z = framedesktop_protocol::screen::settings_front_z(panel_w, menu_w, curve, distance_m);
     let mut vertices = Vec::with_capacity((COLUMNS + 1) * 2);
     for row in 0..2 {
         let v = row as f32;
         let y = y_top + (y_bot - y_top) * v;
         for col in 0..=COLUMNS {
             let along = col as f32 / COLUMNS as f32;
-            let u = u_left + span * along;
-            let pos = lift_toward_viewer(surface_point(u, y, panel_w, radius), radius, MENU_FRONT_M);
-            vertices.push(PanelVertex { pos, uv: [along, v] });
+            let x = (along - 0.5) * menu_w;
+            vertices.push(PanelVertex { pos: [x, y, front_z], uv: [along, v] });
         }
     }
     let stride = (COLUMNS + 1) as u32;
@@ -136,8 +142,41 @@ pub fn menu_sheet_mesh(panel_w: f32, panel_h: f32, curve: f32, open_t: f32, dist
     PanelMesh { vertices, indices }
 }
 
+/// Hit on the sliding menu: `(u, v, along_m)` where `(0, 0)` is top-left and
+/// `along_m` is metres from `origin` along the normalized ray to the latched
+/// settings plane. The ray is in panel-local space.
+pub fn menu_hit_uv_along(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    open_t: f32,
+    width_m: f32,
+    height_m: f32,
+    curve: f32,
+    distance_m: f32,
+) -> Option<(f32, f32, f32)> {
+    let (menu_w, menu_h) = menu_sheet_size(width_m, height_m);
+    if menu_w < 1e-4 || menu_h < 1e-4 {
+        return None;
+    }
+    let unit_dir = normalize(dir)?;
+    let y_center = sheet_center_y(open_t, height_m, menu_h, distance_m);
+    let y_top = y_center + menu_h * 0.5;
+    let y_bot = y_center - menu_h * 0.5;
+    let front_z = framedesktop_protocol::screen::settings_front_z(width_m, menu_w, curve, distance_m);
+    let (t, point) = ray_z_plane(origin, unit_dir, front_z)?;
+    if point[1] < y_bot - 1e-4 || point[1] > y_top + 1e-4 {
+        return None;
+    }
+    let u = point[0] / menu_w + 0.5;
+    let v = (y_top - point[1]) / menu_h;
+    if !u.is_finite() || !v.is_finite() || !(-1e-4..=1.0 + 1e-4).contains(&u) || !(-1e-4..=1.0 + 1e-4).contains(&v) {
+        return None;
+    }
+    Some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0), t))
+}
+
 /// Hit on the sliding menu. UV origin is the top-left of the menu bitmap.
-/// The ray is in panel-local space. `curve` is the desktop cylinder.
+/// The ray is in panel-local space.
 pub fn menu_hit_uv(
     origin: [f32; 3],
     dir: [f32; 3],
@@ -147,38 +186,7 @@ pub fn menu_hit_uv(
     curve: f32,
     distance_m: f32,
 ) -> Option<(f32, f32)> {
-    let (menu_w, menu_h) = menu_sheet_size(width_m, height_m);
-    if menu_w < 1e-4 || menu_h < 1e-4 {
-        return None;
-    }
-    let y_center = sheet_center_y(open_t, height_m, menu_h, distance_m);
-    let y_top = y_center + menu_h * 0.5;
-    let y_bot = y_center - menu_h * 0.5;
-    let panel_w = if width_m.is_finite() { width_m.abs().max(1e-4) } else { 1e-4 };
-    let span = (menu_w / panel_w).min(1.0);
-    let u_left = 0.5 - span * 0.5;
-    let radius = radius_for(curve);
-    let steps = if radius.is_none() { 1 } else { COLUMNS };
-    let mut best: Option<(f32, f32, f32)> = None;
-    for col in 0..steps {
-        let a = u_left + span * col as f32 / steps as f32;
-        let b = u_left + span * (col + 1) as f32 / steps as f32;
-        let Some((t, s, y)) = hit_lifted_span(origin, dir, a, b, y_bot, y_top, panel_w, radius) else {
-            continue;
-        };
-        if best.map_or(true, |(bt, _, _)| t < bt) {
-            let along = (col as f32 + s) / steps as f32;
-            let from_top = (y_top - y) / menu_h;
-            best = Some((t, along, from_top));
-        }
-    }
-    best.and_then(|(_, u, v)| {
-        if !u.is_finite() || !v.is_finite() || !(-1e-4..=1.0 + 1e-4).contains(&u) || !(-1e-4..=1.0 + 1e-4).contains(&v) {
-            None
-        } else {
-            Some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
-        }
-    })
+    menu_hit_uv_along(origin, dir, open_t, width_m, height_m, curve, distance_m).map(|(u, v, _)| (u, v))
 }
 
 fn reveal_box(width_m: f32, height_m: f32) -> Option<([f32; 3], [f32; 3])> {
@@ -258,46 +266,6 @@ pub fn bar_reveal_hit(origin: [f32; 3], dir: [f32; 3], panel_h: f32, distance_m:
         return false;
     };
     point[0].abs() <= width * 0.5 + 0.12 && (point[1] - y).abs() <= height * 0.5 + 0.12
-}
-
-fn hit_lifted_span(
-    origin: [f32; 3],
-    dir: [f32; 3],
-    u0: f32,
-    u1: f32,
-    y_bot: f32,
-    y_top: f32,
-    width: f32,
-    radius: Option<f32>,
-) -> Option<(f32, f32, f32)> {
-    if !origin.iter().all(|value| value.is_finite()) || !dir.iter().all(|value| value.is_finite()) {
-        return None;
-    }
-    let a = lift_toward_viewer(surface_point(u0, 0.0, width, radius), radius, MENU_FRONT_M);
-    let b = lift_toward_viewer(surface_point(u1, 0.0, width, radius), radius, MENU_FRONT_M);
-    let chord = sub(b, a);
-    let normal = cross([0.0, 1.0, 0.0], chord);
-    let denom = dot(dir, normal);
-    if !denom.is_finite() || denom.abs() < 1e-8 {
-        return None;
-    }
-    let t = dot(sub(a, origin), normal) / denom;
-    if !t.is_finite() || t < -1e-4 {
-        return None;
-    }
-    let point = add(origin, scale(dir, t));
-    if point[1] < y_bot - 1e-4 || point[1] > y_top + 1e-4 {
-        return None;
-    }
-    let span = dot(chord, chord);
-    if span < 1e-12 {
-        return None;
-    }
-    let s = dot(sub(point, a), chord) / span;
-    if !s.is_finite() || !(-1e-4..=1.0 + 1e-4).contains(&s) {
-        return None;
-    }
-    Some((t, s.clamp(0.0, 1.0), point[1]))
 }
 
 fn ray_z_plane(origin: [f32; 3], dir: [f32; 3], z: f32) -> Option<(f32, [f32; 3])> {

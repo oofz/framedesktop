@@ -428,6 +428,7 @@ fn run() -> anyhow::Result<()> {
 
         let aim = interaction.step_chrome_and_input(
             &hands,
+            head_pos,
             dt,
             desk_w,
             desk_h,
