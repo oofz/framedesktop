@@ -58,6 +58,10 @@ pub struct UiModel {
     pub game_detected: bool,
     /// Material 3 light color theme (`false` = dark default, `true` = light).
     pub light_mode: bool,
+    /// Sky-dome environment theme (`0` = Default dark, `1..THEME_COUNT` = shader themes).
+    pub theme: u8,
+    /// Whether the Themes sub-page is showing in place of Settings rows.
+    pub themes_open: bool,
     /// Host "Start with Windows", once a stats reply has named it.
     pub start_with_windows: bool,
     /// Host "Show frame rate", once a stats reply has named it.
@@ -75,6 +79,8 @@ impl Default for UiModel {
             screen: ScreenAdjust::default(),
             game_detected: false,
             light_mode: false,
+            theme: 0,
+            themes_open: false,
             start_with_windows: false,
             show_frame_rate: false,
         }
@@ -101,6 +107,7 @@ impl UiModel {
         self.menu_visible = !self.menu_visible;
         if !self.menu_visible {
             self.settings_open = false;
+            self.themes_open = false;
         }
         self.menu_visible
     }
@@ -173,6 +180,7 @@ impl UiModel {
     pub fn open_settings(&mut self) {
         if !self.settings_open {
             self.settings_open = true;
+            self.themes_open = false;
             self.menu_visible = true;
             self.selected = 0;
         }
@@ -193,6 +201,7 @@ impl UiModel {
     pub fn close_settings(&mut self) {
         if self.settings_open {
             self.settings_open = false;
+            self.themes_open = false;
             self.menu_visible = false;
             self.selected = MenuItem::Settings.index();
         }

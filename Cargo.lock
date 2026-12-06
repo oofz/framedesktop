@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "framedesktop-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "framedesktop-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "framedesktop-protocol",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "framedesktop-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek 4.1.3",

@@ -30,7 +30,7 @@ pub(super) struct Gpu {
     pub(super) flat_ps: ID3D11PixelShader,
     pub(super) beam_ps: ID3D11PixelShader,
     pub(super) dot_ps: ID3D11PixelShader,
-    pub(super) sky_ps: [ID3D11PixelShader; 4],
+    pub(super) sky_ps: [ID3D11PixelShader; SKY_SHADER_COUNT],
     pub(super) layout: ID3D11InputLayout,
     pub(super) panel_vb: ID3D11Buffer,
     pub(super) panel_ib: ID3D11Buffer,
@@ -95,18 +95,12 @@ impl Gpu {
             let beam_ps_blob = compile_shader(BEAM_PS_SOURCE, pcstr(b"ps_beam\0"), pcstr(b"ps_5_0\0"))?;
             let dot_ps_blob = compile_shader(DOT_PS_SOURCE, pcstr(b"ps_dot\0"), pcstr(b"ps_5_0\0"))?;
             let ui_ps_blob = compile_shader(UI_PS_SOURCE, pcstr(b"ps_ui\0"), pcstr(b"ps_5_0\0"))?;
-            let sky_entries: [&[u8]; 4] = [
-                b"ps_sky_sunrise\0",
-                b"ps_sky_matrix\0",
-                b"ps_sky_cyberpunk\0",
-                b"ps_sky_forest\0",
-            ];
             let sky_blobs: Vec<Result<Vec<u8>>> = std::thread::scope(|s| {
-                let handles: Vec<_> = sky_entries
+                let handles: Vec<_> = SKY_SHADER_SPECS
                     .iter()
-                    .map(|&entry| {
+                    .map(|&(source, entry, _)| {
                         s.spawn(move || {
-                            let blob = compile_shader(SKY_PS_SOURCE, pcstr(entry), pcstr(b"ps_5_0\0"))?;
+                            let blob = compile_shader(source, pcstr(entry), pcstr(b"ps_5_0\0"))?;
                             Ok(blob_bytes(&blob).to_vec())
                         })
                     })
@@ -126,14 +120,14 @@ impl Gpu {
             device.CreatePixelShader(blob_bytes(&beam_ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut beam_ps))?;
             let mut dot_ps = None;
             device.CreatePixelShader(blob_bytes(&dot_ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut dot_ps))?;
-            let mut sky_ps_vec = Vec::with_capacity(4);
+            let mut sky_ps_vec = Vec::with_capacity(SKY_SHADER_COUNT);
             for bytes in sky_blobs {
                 let bytes = bytes?;
                 let mut shader = None;
                 device.CreatePixelShader(&bytes, None::<&ID3D11ClassLinkage>, Some(&mut shader))?;
                 sky_ps_vec.push(shader.context("sky shader")?);
             }
-            let sky_ps: [ID3D11PixelShader; 4] = sky_ps_vec.try_into().ok().context("sky shader count")?;
+            let sky_ps: [ID3D11PixelShader; SKY_SHADER_COUNT] = sky_ps_vec.try_into().ok().context("sky shader count")?;
             let mut ui_ps = None;
             device.CreatePixelShader(blob_bytes(&ui_ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut ui_ps))?;
             let elements = [

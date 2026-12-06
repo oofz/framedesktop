@@ -258,6 +258,10 @@ pub enum UiAction {
     ToggleStats,
     /// Material 3 light color theme switch. `on` is the value to store.
     SetLightMode(bool),
+    /// Sky-dome environment theme selection (`0..THEME_COUNT`).
+    SetTheme(u8),
+    /// Open or close the Themes sub-page inside the settings sheet.
+    ToggleThemes(bool),
     /// Host "Start with Windows" switch. `on` is the value to store.
     SetStartWithWindows(bool),
     /// Host "Show frame rate" switch. `on` is the value to store.

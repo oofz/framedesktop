@@ -331,8 +331,8 @@ mod linux {
                         break;
                     }
                     if ui.settings_open {
-                        if let Some(hit @ Hit::Settings { .. }) =
-                            ui::hit_test(slx, sly, panel_w, panel_h, true, ui_sizes)
+                        if let Some(hit @ (Hit::Settings { .. } | Hit::ThemesChip | Hit::ThemesBack | Hit::ThemeCard { .. })) =
+                            ui::hit_test_with_themes(slx, sly, panel_w, panel_h, true, ui.themes_open, ui_sizes)
                         {
                             ui_hit = Some(hit);
                             aim_hand = index;
@@ -536,6 +536,45 @@ mod linux {
                                         &mut self.launch_counter,
                                     );
                                 }
+                            } else if matches!(hit, Hit::ThemesChip) {
+                                apply_ui_action(
+                                    ui::UiAction::ToggleThemes(true),
+                                    settings,
+                                    ui,
+                                    &mut self.keyboard_open,
+                                    controls,
+                                    current_yaw,
+                                    input_tx,
+                                    shared,
+                                    &mut self.ui_dirty,
+                                    &mut self.launch_counter,
+                                );
+                            } else if matches!(hit, Hit::ThemesBack) {
+                                apply_ui_action(
+                                    ui::UiAction::ToggleThemes(false),
+                                    settings,
+                                    ui,
+                                    &mut self.keyboard_open,
+                                    controls,
+                                    current_yaw,
+                                    input_tx,
+                                    shared,
+                                    &mut self.ui_dirty,
+                                    &mut self.launch_counter,
+                                );
+                            } else if let Hit::ThemeCard { index } = hit {
+                                apply_ui_action(
+                                    ui::UiAction::SetTheme(index),
+                                    settings,
+                                    ui,
+                                    &mut self.keyboard_open,
+                                    controls,
+                                    current_yaw,
+                                    input_tx,
+                                    shared,
+                                    &mut self.ui_dirty,
+                                    &mut self.launch_counter,
+                                );
                             } else if let Hit::Bar { index, .. } = hit {
                                 ui.hover_hit(Some(hit));
                                 let action = ui.activate_bar_item(index);
@@ -554,7 +593,7 @@ mod linux {
                             }
                         }
                     }
-                    if ui.settings_open && hand_aim.stick_x.abs() > 0.3 {
+                    if ui.settings_open && !ui.themes_open && hand_aim.stick_x.abs() > 0.3 {
                         let action = ui.adjust(hand_aim.stick_x * dt * 2.0);
                         apply_ui_action(
                             action,

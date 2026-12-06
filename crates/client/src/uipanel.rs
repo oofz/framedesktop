@@ -71,7 +71,7 @@ impl UiFrame<'_> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", self.model).hash(&mut h);
-        (self.settings.preset, self.settings.show_stats, self.settings.light_mode).hash(&mut h);
+        (self.settings.preset, self.settings.show_stats, self.settings.light_mode, self.settings.theme).hash(&mut h);
         if self.settings.show_stats {
             self.strip.text().hash(&mut h);
         }

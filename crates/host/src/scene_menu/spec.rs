@@ -43,7 +43,7 @@ pub const DEFAULT_GAMMA: f32 = 1.0;
 pub const GAMMA_MIN: f32 = 0.6;
 pub const GAMMA_MAX: f32 = 1.8;
 /// Room behind the screens. `0` is the black room.
-pub const THEME_COUNT: u8 = 5;
+pub const THEME_COUNT: u8 = crate::scene_widgets::sheet_ui::THEME_COUNT;
 
 pub(super) const WIDTH_STEP: f32 = 5.0;
 pub(super) const CURVE_STEP: f32 = 0.05;

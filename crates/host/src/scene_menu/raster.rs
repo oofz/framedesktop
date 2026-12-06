@@ -10,23 +10,11 @@ use crate::scene_widgets::sheet_ui::{
 use super::{fraction, row_value, Row, SceneMenu, MENU_TEX_H, MENU_TEX_W, SECTIONS, THEME_COUNT};
 
 pub(super) fn theme_name(theme: u8) -> &'static str {
-    match theme {
-        1 => "Sunrise",
-        2 => "Matrix",
-        3 => "Cyberpunk",
-        4 => "Forest night",
-        _ => "Default dark",
-    }
+    sheet_ui::theme_name(theme)
 }
 
 pub(super) fn theme_swatch_rgb(theme: u8) -> m3::Rgb {
-    match theme {
-        1 => [232, 184, 109],
-        2 => [27, 138, 74],
-        3 => [255, 79, 163],
-        4 => [26, 35, 126],
-        _ => [20, 18, 24],
-    }
+    sheet_ui::theme_swatch_rgb(theme)
 }
 
 /// Theme card index under SteamVR laser coordinates (`y_px = 0` at bottom,

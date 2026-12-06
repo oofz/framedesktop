@@ -266,6 +266,8 @@ mod linux {
             gpu.set_look(if nv12_mode { look_now } else { gamelook::Look { mix: 0.0, ..look_now } });
             if !steamvr_active {
                 let clear = extras::env_clear(settings.env_mode);
+                let time_s = interaction.started.elapsed().as_secs_f32();
+                let theme = settings.theme;
                 if curved && !cylinder_now && views.len() >= 2 {
                     for eye in 0..2 {
                         let view = &views[eye];
@@ -284,7 +286,8 @@ mod linux {
                         );
                         gpu.upload_mesh(slot, eye, &verts);
                         let fb = if eye == 0 { eye0 } else { eye1 };
-                        gpu.draw_mesh(slot, fb, projection.width, projection.height, nv12_mode, eye, clear);
+                        let sky_bg = (theme > 0).then_some((theme, quat, fov, time_s));
+                        gpu.draw_mesh(slot, fb, projection.width, projection.height, nv12_mode, eye, clear, sky_bg);
                     }
                     if !self.curve_logged {
                         self.curve_logged = true;
@@ -294,6 +297,20 @@ mod linux {
                             projection.width,
                             projection.height
                         ));
+                    }
+                } else if theme > 0 && views.len() >= 2 {
+                    for eye in 0..2 {
+                        let view = &views[eye];
+                        let o = view.pose.orientation;
+                        let quat = Quat { x: o.x, y: o.y, z: o.z, w: o.w };
+                        let fov = (
+                            view.fov.angle_left,
+                            view.fov.angle_right,
+                            view.fov.angle_up,
+                            view.fov.angle_down,
+                        );
+                        let fb = if eye == 0 { eye0 } else { eye1 };
+                        gpu.draw_sky(slot, fb, projection.width, projection.height, theme, quat, fov, time_s, clear);
                     }
                 } else {
                     gpu.draw(slot, eye0, projection.width, projection.height, DrawKind::Clear, clear);
@@ -374,6 +391,7 @@ mod linux {
                     }
                 }
                 ui.light_mode = settings.light_mode;
+                ui.theme = settings.theme;
                 let (vr_label, _vr_enabled) = vrstate::menu_label(
                     &shared.vr_state.lock().unwrap(),
                     shared.vr_server.load(Ordering::Relaxed),

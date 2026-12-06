@@ -305,6 +305,15 @@ pub enum Hit {
         /// rows and for presses beside the control.
         slider_pos: Option<f32>,
     },
+    /// Top-right Themes chip on the Settings sheet.
+    ThemesChip,
+    /// Top app bar Back target on the Themes page.
+    ThemesBack,
+    /// One environment theme card (`0..THEME_COUNT`) on the Themes page.
+    ThemeCard {
+        /// Theme index (`0` = Default dark, `1..THEME_COUNT` = shader themes).
+        index: u8,
+    },
 }
 
 impl Hit {
@@ -313,6 +322,9 @@ impl Hit {
         match *self {
             Hit::Bar { index, .. } => index,
             Hit::Settings { index, .. } => index,
+            Hit::ThemesChip => 90,
+            Hit::ThemesBack => 91,
+            Hit::ThemeCard { index } => 100 + index as usize,
         }
     }
 
@@ -321,7 +333,7 @@ impl Hit {
     pub fn slider_pos(&self) -> Option<f32> {
         match *self {
             Hit::Settings { slider_pos, .. } => slider_pos,
-            Hit::Bar { .. } => None,
+            Hit::Bar { .. } | Hit::ThemesChip | Hit::ThemesBack | Hit::ThemeCard { .. } => None,
         }
     }
 }
@@ -340,6 +352,20 @@ pub fn hit_test(
     settings_open: bool,
     sizes: UiSizes,
 ) -> Option<Hit> {
+    hit_test_with_themes(local_x, local_y, panel_w, panel_h, settings_open, false, sizes)
+}
+
+/// Hit-test variant aware of whether the Settings sheet is currently showing
+/// the Themes sub-page.
+pub fn hit_test_with_themes(
+    local_x: f32,
+    local_y: f32,
+    panel_w: f32,
+    panel_h: f32,
+    settings_open: bool,
+    themes_open: bool,
+    sizes: UiSizes,
+) -> Option<Hit> {
     if !local_x.is_finite() || !local_y.is_finite() || panel_w <= 0.0 || panel_h <= 0.0 {
         return None;
     }
@@ -351,8 +377,34 @@ pub fn hit_test(
             // the ray lands in the margin or between two rows.
             let x = local_x.clamp(panel.min_x, panel.max_x);
             let y = local_y.clamp(panel.min_y, panel.max_y);
-            let layout = crate::ux::sheet_layout::SHEET_DP_H;
-            let from_top = (panel.max_y - y).max(0.0) / panel.height() * layout;
+            let layout_h = crate::ux::sheet_layout::SHEET_DP_H;
+            let layout_w = crate::ux::sheet_layout::SHEET_DP_W;
+            let x_dp = (x - panel.min_x).max(0.0) / panel.width() * layout_w;
+            let from_top = (panel.max_y - y).max(0.0) / panel.height() * layout_h;
+
+            if themes_open {
+                if from_top < crate::ux::sheet_ui::TOP_BAR_DP {
+                    return Some(Hit::ThemesBack);
+                }
+                let count = crate::ux::sheet_ui::THEME_COUNT;
+                let last_bottom = crate::ux::sheet_ui::theme_card_band(count as usize - 1).bottom();
+                if from_top <= last_bottom + 12.0 {
+                    let index = (0..count)
+                        .min_by(|&a, &b| {
+                            crate::ux::sheet_ui::theme_card_band(a as usize)
+                                .distance(from_top)
+                                .total_cmp(&crate::ux::sheet_ui::theme_card_band(b as usize).distance(from_top))
+                        })
+                        .unwrap_or(0);
+                    return Some(Hit::ThemeCard { index });
+                }
+                return Some(Hit::ThemesBack);
+            }
+
+            if crate::ux::sheet_ui::point_in_top_action(x_dp, from_top) {
+                return Some(Hit::ThemesChip);
+            }
+
             let row = crate::ux::sheet_layout::nearest_row(from_top);
             let index = row.sheet_index().unwrap_or(0);
             let slider_pos = press_position(row, ((x - panel.min_x) / panel.width()).clamp(0.0, 1.0));
@@ -392,5 +444,35 @@ mod tests {
         assert_eq!(drag_position(SettingsRow::GameLook, 1.5), 1.0);
         assert_eq!(drag_position(SettingsRow::Sharpen, 0.0), 0.0);
         assert_eq!(drag_position(SettingsRow::Sharpen, 1.0), 1.0);
+    }
+
+    #[test]
+    fn themes_chip_and_all_theme_cards_hit_test() {
+        let sizes = UiSizes::default();
+        let (pw, ph) = (3.4, 1.45);
+        let panel = settings_rect(pw, ph, sizes);
+        let layout_w = crate::ux::sheet_layout::SHEET_DP_W;
+        let layout_h = crate::ux::sheet_layout::SHEET_DP_H;
+        let (rx, ry, rw, rh) = crate::ux::sheet_ui::top_action_rect();
+        let chip_x = panel.min_x + ((rx + rw * 0.5) / layout_w) * panel.width();
+        let chip_y = panel.max_y - ((ry + rh * 0.5) / layout_h) * panel.height();
+        assert_eq!(
+            hit_test_with_themes(chip_x, chip_y, pw, ph, true, false, sizes),
+            Some(Hit::ThemesChip)
+        );
+        let back_y = panel.max_y - (crate::ux::sheet_ui::TOP_BAR_DP * 0.5 / layout_h) * panel.height();
+        assert_eq!(
+            hit_test_with_themes(panel.min_x + 0.1, back_y, pw, ph, true, true, sizes),
+            Some(Hit::ThemesBack)
+        );
+        for index in 0..crate::ux::sheet_ui::THEME_COUNT {
+            let band = crate::ux::sheet_ui::theme_card_band(index as usize);
+            assert!(band.bottom() <= layout_h, "card {index} fits inside standalone sheet");
+            let card_y = panel.max_y - (band.center() / layout_h) * panel.height();
+            assert_eq!(
+                hit_test_with_themes(0.0, card_y, pw, ph, true, true, sizes),
+                Some(Hit::ThemeCard { index })
+            );
+        }
     }
 }

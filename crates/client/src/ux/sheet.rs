@@ -5,7 +5,7 @@
 use super::m3;
 use super::paint::Painter;
 use super::sheet_layout::SECTIONS;
-use super::sheet_ui::{self, ActionState, RowControl, RowItem, SectionView, SheetView};
+use super::sheet_ui::{self, ActionState, RowControl, RowItem, SectionView, SheetView, ThemeCard, ThemesView, TopAction};
 use crate::ui::{Hit, SettingsRow, UiModel};
 
 #[cfg(target_os = "linux")]
@@ -84,6 +84,33 @@ fn row_state(model: &UiModel, row: SettingsRow) -> RowState {
 }
 
 pub fn render_settings(p: &mut Painter, model: &UiModel, show_stats: bool) {
+    if model.themes_open {
+        let back_hovered = matches!(model.hovered, Some(Hit::ThemesBack));
+        let cards = (0..sheet_ui::THEME_COUNT)
+            .map(|index| {
+                let hovered = matches!(model.hovered, Some(Hit::ThemeCard { index: h }) if h == index);
+                ThemeCard {
+                    label: sheet_ui::theme_name(index),
+                    swatch: sheet_ui::theme_swatch_rgb(index),
+                    active: index == model.theme,
+                    selected: false,
+                    hovered,
+                    pressed: hovered && model.pressed,
+                }
+            })
+            .collect();
+        let view = ThemesView {
+            back: ActionState {
+                selected: false,
+                hovered: back_hovered,
+                pressed: back_hovered && model.pressed,
+            },
+            cards,
+        };
+        sheet_ui::render_themes(p, &view);
+        return;
+    }
+
     let modes = crate::gamelook::GameLookMode::ALL;
     let game_labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
     let game_current = crate::gamelook::GameLookMode::from_value(model.screen.game_look);
@@ -132,10 +159,17 @@ pub fn render_settings(p: &mut Painter, model: &UiModel, show_stats: bool) {
 
     let back = row_state(model, SettingsRow::Back);
     let reset = row_state(model, SettingsRow::ResetLayout);
+    let themes_hovered = matches!(model.hovered, Some(Hit::ThemesChip));
     let view = SheetView {
         title: "Settings",
         back: ActionState { selected: back.selected, hovered: back.hovered, pressed: back.pressed },
-        top_action: None,
+        top_action: Some(TopAction {
+            label: "Themes",
+            swatch: sheet_ui::theme_swatch_rgb(model.theme),
+            hovered: themes_hovered,
+            pressed: themes_hovered && model.pressed,
+            active: false,
+        }),
         sections,
         reset: ActionState { selected: reset.selected, hovered: reset.hovered, pressed: reset.pressed },
     };

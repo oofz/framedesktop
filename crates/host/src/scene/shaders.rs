@@ -2,6 +2,21 @@
 //! Sky-dome environment themes live in `sky_shaders`.
 
 pub(super) use super::sky_shaders::{SKY_PS_SOURCE, SKY_VS_SOURCE};
+pub(super) use super::sky_shaders_more::SKY_PS_MORE_SOURCE;
+
+/// Ordered sky-dome theme shaders matching `scene_menu` indices `1..THEME_COUNT`.
+pub(super) const SKY_SHADER_COUNT: usize = 9;
+pub(super) const SKY_SHADER_SPECS: [(&str, &[u8], &str); SKY_SHADER_COUNT] = [
+    (SKY_PS_SOURCE, b"ps_sky_sunrise\0", "ps_sky_sunrise"),
+    (SKY_PS_SOURCE, b"ps_sky_matrix\0", "ps_sky_matrix"),
+    (SKY_PS_SOURCE, b"ps_sky_cyberpunk\0", "ps_sky_cyberpunk"),
+    (SKY_PS_SOURCE, b"ps_sky_forest\0", "ps_sky_forest"),
+    (SKY_PS_MORE_SOURCE, b"ps_sky_space\0", "ps_sky_space"),
+    (SKY_PS_MORE_SOURCE, b"ps_sky_deep_sea\0", "ps_sky_deep_sea"),
+    (SKY_PS_MORE_SOURCE, b"ps_sky_lanterns\0", "ps_sky_lanterns"),
+    (SKY_PS_MORE_SOURCE, b"ps_sky_cloud_sea\0", "ps_sky_cloud_sea"),
+    (SKY_PS_MORE_SOURCE, b"ps_sky_zen_garden\0", "ps_sky_zen_garden"),
+];
 
 pub(super) const VS_SOURCE: &str = r#"
 cbuffer Eye : register(b0)
@@ -167,6 +182,12 @@ mod tests {
         assert!(SKY_PS_SOURCE.contains("ps_sky_forest"));
         assert!(SKY_PS_SOURCE.contains("matrix_rain"));
         assert!(SKY_PS_SOURCE.contains("forest_night"));
+        assert!(SKY_PS_MORE_SOURCE.contains("ps_sky_space"));
+        assert!(SKY_PS_MORE_SOURCE.contains("ps_sky_deep_sea"));
+        assert!(SKY_PS_MORE_SOURCE.contains("ps_sky_lanterns"));
+        assert!(SKY_PS_MORE_SOURCE.contains("ps_sky_cloud_sea"));
+        assert!(SKY_PS_MORE_SOURCE.contains("ps_sky_zen_garden"));
+        assert_eq!(SKY_SHADER_COUNT + 1, crate::scene_menu::THEME_COUNT as usize);
         assert!(PS_SOURCE.contains("1.0 / g"));
     }
 
@@ -182,11 +203,10 @@ mod tests {
             (UI_PS_SOURCE, b"ps_ui\0".as_slice(), "ps_ui"),
             (BEAM_PS_SOURCE, b"ps_beam\0".as_slice(), "ps_beam"),
             (DOT_PS_SOURCE, b"ps_dot\0".as_slice(), "ps_dot"),
-            (SKY_PS_SOURCE, b"ps_sky_sunrise\0".as_slice(), "ps_sky_sunrise"),
-            (SKY_PS_SOURCE, b"ps_sky_matrix\0".as_slice(), "ps_sky_matrix"),
-            (SKY_PS_SOURCE, b"ps_sky_cyberpunk\0".as_slice(), "ps_sky_cyberpunk"),
-            (SKY_PS_SOURCE, b"ps_sky_forest\0".as_slice(), "ps_sky_forest"),
-        ] {
+        ]
+        .into_iter()
+        .chain(SKY_SHADER_SPECS)
+        {
             super::super::gpu::compile_shader(
                 source,
                 super::super::session::pcstr(entry),

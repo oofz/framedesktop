@@ -28,6 +28,7 @@ mod pointer;
 mod session;
 mod shaders;
 mod sky_shaders;
+mod sky_shaders_more;
 #[cfg(test)]
 mod sky_preview;
 

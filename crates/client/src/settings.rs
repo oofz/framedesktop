@@ -107,6 +107,8 @@ pub struct ClientSettings {
     pub game_look: crate::gamelook::GameLookMode,
     /// Material 3 light color theme (`false` = dark default, `true` = light).
     pub light_mode: bool,
+    /// Sky-dome environment theme (`0` = Default dark, `1..THEME_COUNT` = shader scenes).
+    pub theme: u8,
 }
 
 impl Default for ClientSettings {
@@ -128,6 +130,7 @@ impl Default for ClientSettings {
             env_mode: 0,
             game_look: crate::gamelook::GameLookMode::Auto,
             light_mode: false,
+            theme: 0,
         }
     }
 }
@@ -179,6 +182,9 @@ impl ClientSettings {
         }
         if self.env_mode > 2 {
             self.env_mode = 0;
+        }
+        if self.theme >= crate::ux::sheet_ui::THEME_COUNT {
+            self.theme = 0;
         }
     }
 
@@ -242,7 +248,8 @@ impl ClientSettings {
              keyboard_open={}\n\
              env_mode={}\n\
              game_look={}\n\
-             light_mode={}\n",
+             light_mode={}\n\
+             theme={}\n",
             fmt_f32(s.screen_width_deg),
             fmt_f32(s.distance_m),
             fmt_f32(s.height_offset_m),
@@ -256,6 +263,7 @@ impl ClientSettings {
             s.env_mode,
             s.game_look.key(),
             s.light_mode,
+            s.theme,
         )
     }
 
@@ -315,6 +323,11 @@ impl ClientSettings {
                     }
                 }
                 "light_mode" => parse_bool(value, &mut out.light_mode),
+                "theme" => {
+                    if let Ok(v) = value.parse::<i64>() {
+                        out.theme = v.clamp(0, (crate::ux::sheet_ui::THEME_COUNT - 1) as i64) as u8;
+                    }
+                }
                 _ => {} // Unknown keys are ignored for forward compatibility.
             }
         }
@@ -488,6 +501,7 @@ mod tests {
             env_mode: 2,
             game_look: crate::gamelook::GameLookMode::Off,
             light_mode: true,
+            theme: 9,
         };
         let text = original.to_text();
         let parsed = ClientSettings::from_text(&text);

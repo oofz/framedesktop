@@ -82,6 +82,18 @@ pub(crate) fn apply_ui_action(
             *ui_dirty = true;
             devlog::action(format!("ui light mode {on}"));
         }
+        UiAction::SetTheme(theme) => {
+            let clamped = theme.min(crate::ux::sheet_ui::THEME_COUNT - 1);
+            settings.theme = clamped;
+            ui.theme = clamped;
+            *ui_dirty = true;
+            devlog::action(format!("ui theme {} ({clamped})", crate::ux::sheet_ui::theme_name(clamped)));
+        }
+        UiAction::ToggleThemes(open) => {
+            ui.themes_open = open;
+            *ui_dirty = true;
+            devlog::action(format!("ui themes open={open}"));
+        }
         UiAction::SetStartWithWindows(on) => {
             shared.host_startup.store(on, Ordering::Relaxed);
             shared.host_flags_known.store(true, Ordering::Relaxed);
@@ -151,6 +163,7 @@ pub(crate) fn apply_ui_action(
                 game_look: settings.game_look,
                 show_stats: settings.show_stats,
                 light_mode: settings.light_mode,
+                theme: settings.theme,
                 ..ClientSettings::default()
             };
             ui.screen = ScreenAdjust {
@@ -192,4 +205,5 @@ pub(crate) fn mirror_screen(ui: &mut UiModel, settings: &ClientSettings) {
     ui.screen.sharpen = settings.sharpen;
     ui.screen.gamma = settings.gamma;
     ui.screen.game_look = settings.game_look.index() as f32;
+    ui.theme = settings.theme;
 }

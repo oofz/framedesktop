@@ -1,4 +1,4 @@
-//! Offscreen D3D11 preview renderer for the 4 sky-dome themes.
+//! Offscreen D3D11 preview renderer for the sky-dome themes.
 //! Run with: `cargo test -p framedesktop-host --offline -- --ignored render_sky_theme_previews`
 
 use windows::Win32::Foundation::HMODULE;
@@ -15,7 +15,7 @@ use super::beam::{sky_place, sky_sphere};
 use super::gpu::{blob_bytes, compile_shader, pod_bytes};
 use super::math::{column_major, mul, Mat4};
 use super::session::pcstr;
-use super::shaders::{SKY_PS_SOURCE, SKY_VS_SOURCE};
+use super::shaders::{SKY_SHADER_SPECS, SKY_VS_SOURCE};
 
 fn perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     let f = 1.0 / (fov_y_rad * 0.5).tan();
@@ -47,11 +47,14 @@ fn look_yaw_pitch(yaw: f32, pitch: f32) -> Mat4 {
 }
 
 fn render_all_views(views: &[(&str, f32, f32, f32)]) {
-    let tile_w = 800u32;
-    let tile_h = 450u32;
+    let tile_w = 640u32;
+    let tile_h = 360u32;
     let gap = 8u32;
-    let out_w = tile_w * 2 + gap;
-    let out_h = tile_h * 2 + gap;
+    let cols = 2u32;
+    let count = SKY_SHADER_SPECS.len() as u32;
+    let rows = count.div_ceil(cols);
+    let out_w = tile_w * cols + gap * (cols - 1);
+    let out_h = tile_h * rows + gap * (rows - 1);
 
     unsafe {
         let mut device = None;
@@ -76,15 +79,9 @@ fn render_all_views(views: &[(&str, f32, f32, f32)]) {
         let mut vs = None;
         device.CreateVertexShader(vs_bytes, None::<&ID3D11ClassLinkage>, Some(&mut vs)).unwrap();
         let vs = vs.unwrap();
-        let sky_entries: [&[u8]; 4] = [
-            b"ps_sky_sunrise\0",
-            b"ps_sky_matrix\0",
-            b"ps_sky_cyberpunk\0",
-            b"ps_sky_forest\0",
-        ];
-        let mut shaders = Vec::with_capacity(4);
-        for entry in sky_entries {
-            let ps_blob = compile_shader(SKY_PS_SOURCE, pcstr(entry), pcstr(b"ps_5_0\0")).expect("sky ps");
+        let mut shaders = Vec::with_capacity(SKY_SHADER_SPECS.len());
+        for &(source, entry, label) in &SKY_SHADER_SPECS {
+            let ps_blob = compile_shader(source, pcstr(entry), pcstr(b"ps_5_0\0")).expect(label);
             let mut ps = None;
             device.CreatePixelShader(blob_bytes(&ps_blob), None::<&ID3D11ClassLinkage>, Some(&mut ps)).unwrap();
             shaders.push(ps.unwrap());
@@ -239,8 +236,9 @@ fn render_all_views(views: &[(&str, f32, f32, f32)]) {
             let mvp = column_major(mul(mul(proj, view), sky_place([0.0, 0.0, 0.0])));
             context.UpdateSubresource(&cb_eye, 0, None, mvp.as_ptr().cast(), 0, 0);
 
-            for (slot, theme) in [1u8, 2, 3, 4].into_iter().enumerate() {
-                context.PSSetShader(&shaders[slot], None);
+            for (slot, shader) in shaders.iter().enumerate() {
+                let theme = (slot + 1) as u8;
+                context.PSSetShader(shader, None);
                 let params = [theme as f32, time_s, 0.0, 0.0];
                 context.UpdateSubresource(&cb_params, 0, None, params.as_ptr().cast(), 0, 0);
                 context.ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 1.0]);
@@ -250,8 +248,8 @@ fn render_all_views(views: &[(&str, f32, f32, f32)]) {
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
                 context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).unwrap();
                 let src = std::slice::from_raw_parts(mapped.pData as *const u8, (mapped.RowPitch * tile_h) as usize);
-                let gx = (slot as u32 % 2) * (tile_w + gap);
-                let gy = (slot as u32 / 2) * (tile_h + gap);
+                let gx = (slot as u32 % cols) * (tile_w + gap);
+                let gy = (slot as u32 / cols) * (tile_h + gap);
                 for y in 0..tile_h {
                     let row_src = &src[(y * mapped.RowPitch) as usize..];
                     for x in 0..tile_w {

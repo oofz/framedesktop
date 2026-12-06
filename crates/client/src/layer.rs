@@ -3,6 +3,8 @@
 
 mod pattern;
 mod shaders;
+mod sky;
+mod sky_wgsl;
 mod upload;
 mod vkhelp;
 
@@ -17,6 +19,7 @@ pub use pattern::{
     placeholder_image, placeholder_with, test_card, PLACEHOLDER_H, PLACEHOLDER_W,
 };
 pub(crate) use shaders::spirv;
+pub use sky::SkyPush;
 pub(crate) use vkhelp::memory_type;
 use vkhelp::{host_buffer, pipeline};
 
@@ -103,6 +106,8 @@ pub struct Gpu {
     picture: std::cell::Cell<[f32; 2]>,
     /// Game look pass. `None` if it failed to build; the desktop path never needs it.
     game: Option<crate::gamepass::GamePass>,
+    /// Lazy-compiled sky-dome environment theme pipelines.
+    sky: Option<sky::SkyPass>,
     look: std::cell::Cell<crate::gamelook::Look>,
     /// The blur targets were filled for this slot's frame.
     look_prepped: std::cell::Cell<bool>,
@@ -339,6 +344,7 @@ impl Gpu {
                 srgb: false,
                 picture: std::cell::Cell::new([0.4, 1.0]),
                 game: None,
+                sky: None,
                 look: std::cell::Cell::new(crate::gamelook::Look::default()),
                 look_prepped: std::cell::Cell::new(false),
                 importer,
@@ -457,6 +463,9 @@ impl Gpu {
             }
             self.game = crate::gamepass::GamePass::new(&self.instance, self.physical(), &self.device, self.queue_family, render_pass, desc_layout_nv12, srgb)
                 .map_err(|err| devlog::error(format!("game look unavailable: {err:#}")))
+                .ok();
+            self.sky = sky::SkyPass::new(&self.device)
+                .map_err(|err| devlog::error(format!("sky themes unavailable: {err:#}")))
                 .ok();
             self.format = format;
             self.srgb = srgb;
@@ -708,10 +717,62 @@ impl Gpu {
         self.mesh_vertex_count = (verts.len() / crate::meshgpu::VERTEX_FLOATS) as u32;
     }
 
+    /// Draw an animated sky-dome theme (`theme > 0`) into one eye framebuffer.
+    pub fn draw_sky(
+        &mut self,
+        slot: usize,
+        framebuffer: vk::Framebuffer,
+        width: u32,
+        height: u32,
+        theme: u8,
+        eye_quat: Quat,
+        fov: (f32, f32, f32, f32),
+        time_s: f32,
+        clear: [f32; 4],
+    ) {
+        let cmd = self.cmds[slot];
+        let push = SkyPush::from_eye(eye_quat, fov, time_s, self.srgb);
+        unsafe {
+            self.device.cmd_begin_render_pass(
+                cmd,
+                &vk::RenderPassBeginInfo::default()
+                    .render_pass(self.render_pass)
+                    .framebuffer(framebuffer)
+                    .render_area(vk::Rect2D {
+                        offset: vk::Offset2D::default(),
+                        extent: vk::Extent2D { width, height },
+                    })
+                    .clear_values(&[vk::ClearValue {
+                        color: vk::ClearColorValue { float32: clear },
+                    }]),
+                vk::SubpassContents::INLINE,
+            );
+        }
+        if theme > 0 {
+            if let Some(sky) = self.sky.as_mut() {
+                sky.record_in_pass(&self.device, cmd, self.render_pass, width, height, theme, &push);
+            }
+        }
+        unsafe {
+            self.device.cmd_end_render_pass(cmd);
+        }
+    }
+
     /// Draw the uploaded panel mesh into one eye framebuffer, sampling
-    /// the decoded desktop texture (NV12 or RGBA) directly. The clear
-    /// colour is the environment backdrop (H8).
-    pub fn draw_mesh(&self, slot: usize, framebuffer: vk::Framebuffer, width: u32, height: u32, nv12: bool, eye: usize, clear: [f32; 4]) {
+    /// the decoded desktop texture (NV12 or RGBA) directly. Optionally renders
+    /// an active sky-dome theme behind the curved mesh in the same render pass.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_mesh(
+        &mut self,
+        slot: usize,
+        framebuffer: vk::Framebuffer,
+        width: u32,
+        height: u32,
+        nv12: bool,
+        eye: usize,
+        clear: [f32; 4],
+        sky_bg: Option<(u8, Quat, (f32, f32, f32, f32), f32)>,
+    ) {
         if self.mesh_vertex_count == 0 || self.mesh_vbuf == vk::Buffer::null() {
             return;
         }
@@ -729,6 +790,7 @@ impl Gpu {
         let offset = region * (self.mesh_region_floats * 4) as u64;
         let cmd = self.cmds[slot];
         let stamp = if nv12 { self.game.as_ref().and_then(|game| game.draw_begin(&self.device, cmd, slot, look.is_some())) } else { None };
+        let sky_push = sky_bg.map(|(theme, q, fov, t)| (theme, SkyPush::from_eye(q, fov, t, self.srgb)));
         unsafe {
             self.device.cmd_begin_render_pass(
                 cmd,
@@ -744,6 +806,13 @@ impl Gpu {
                     }]),
                 vk::SubpassContents::INLINE,
             );
+        }
+        if let Some((theme, push)) = sky_push.filter(|(t, _)| *t > 0) {
+            if let Some(sky) = self.sky.as_mut() {
+                sky.record_in_pass(&self.device, cmd, self.render_pass, width, height, theme, &push);
+            }
+        }
+        unsafe {
             self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
             self.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, layout, 0, &[set], &[]);
             if nv12 {
@@ -837,6 +906,9 @@ impl Drop for Gpu {
             let _ = self.device.device_wait_idle();
             if let Some(game) = self.game.take() {
                 game.destroy(&self.device);
+            }
+            if let Some(mut sky) = self.sky.take() {
+                sky.destroy(&self.device);
             }
             if let Some(mut importer) = self.importer.take() {
                 importer.destroy(&self.device);

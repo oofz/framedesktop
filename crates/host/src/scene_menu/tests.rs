@@ -144,6 +144,14 @@ fn themes_chip_opens_cards_and_a_card_sets_the_room() {
     let sunrise_y = MENU_TEX_H as f32 - crate::scene_widgets::sheet_ui::theme_card_band(1).center() * scale;
     menu.laser_click(MENU_TEX_W as f32 * 0.5, sunrise_y);
     assert_eq!(menu.theme, 1);
+    let last_card = THEME_COUNT - 1;
+    let last_band = crate::scene_widgets::sheet_ui::theme_card_band(last_card as usize);
+    assert!(last_band.bottom() <= MENU_DP_H, "all {THEME_COUNT} theme cards fit inside the sheet");
+    let last_y = MENU_TEX_H as f32 - last_band.center() * scale;
+    menu.laser_click(MENU_TEX_W as f32 * 0.5, last_y);
+    assert_eq!(menu.theme, last_card);
+    let pixels = raster(&menu);
+    assert_eq!(pixels.len(), MENU_TEX_W as usize * MENU_TEX_H as usize * 4);
     // Clicking the top app bar on the Themes page returns to Settings.
     menu.laser_click(60.0, row_center_laser_y(Row::Back));
     assert!(!menu.themes);
