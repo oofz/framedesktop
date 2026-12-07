@@ -21,8 +21,8 @@ use super::paint::{aa_gfx, drop_gfx, fill_round};
 use super::widgets::owner_button;
 use super::{
     background_brush, bits, brush, child, colors, flat_theme, m3, px, type_font, ui_font, widget, ID_ADD_SCREEN,
-    ID_AUDIO, ID_ENCODER, ID_FPS, ID_HEADSET_APP, ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MONITOR, ID_QUALITY,
-    ID_REMOVE_SCREEN, ID_SETTINGS, ID_STARTUP, ID_STATUS, RADIUS,
+    ID_AUDIO, ID_CHECK_UPDATE, ID_ENCODER, ID_FPS, ID_HEADSET_APP, ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MONITOR,
+    ID_QUALITY, ID_REMOVE_SCREEN, ID_SETTINGS, ID_STARTUP, ID_STATUS, ID_UPDATE, RADIUS,
 };
 use crate::control::ControlHub;
 use crate::headsetinstall::{
@@ -91,7 +91,10 @@ fn load_record(hub: &ControlHub, pair: &PairInput) -> (ClientPresence, Option<St
         )
     });
     let (protocol, build, setup, saved_addr) = stored.unwrap_or((None, None, None, None));
-    let presence = presence_of_record(protocol.as_deref(), build.as_deref(), setup.as_deref(), pair);
+    let mut presence = presence_of_record(protocol.as_deref(), build.as_deref(), setup.as_deref(), pair);
+    if presence == ClientPresence::Compatible && crate::state::headset_update_available() {
+        presence = ClientPresence::Mismatch;
+    }
     (presence, saved_addr)
 }
 
@@ -290,7 +293,7 @@ fn reveal_settings(parent: HWND) {
     super::redraw::invalidate_all(parent);
 }
 
-fn covered_ids() -> [i32; 14] {
+fn covered_ids() -> [i32; 16] {
     [
         ID_STATUS,
         ID_ENCODER,
@@ -300,11 +303,13 @@ fn covered_ids() -> [i32; 14] {
         ID_LIGHT_MODE,
         ID_STARTUP,
         ID_FPS,
+        ID_CHECK_UPDATE,
         ID_HEADSET_APP,
         ID_ADD_SCREEN,
         ID_REMOVE_SCREEN,
         ID_LINK_DEBUG,
         ID_SETTINGS,
+        ID_UPDATE,
         super::paircode::ID_PAIR_CODE,
     ]
 }

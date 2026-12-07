@@ -6,7 +6,8 @@
 /// caps sends when the stream starts before the XR session enumerates.
 pub fn caps_text(codecs: &str, refresh_millihz: u32, rates: &[u32]) -> String {
     let listed = rates.iter().map(|rate| rate.to_string()).collect::<Vec<_>>().join(",");
-    format!("cmd=caps;codecs={codecs};refresh={refresh_millihz};rates={listed};maxw=8192;maxh=4352")
+    let ver = env!("CARGO_PKG_VERSION");
+    format!("cmd=caps;codecs={codecs};refresh={refresh_millihz};rates={listed};maxw=8192;maxh=4352;ver={ver}")
 }
 
 /// The runtime list, once it differs from what caps already told the host.
@@ -66,7 +67,10 @@ mod tests {
             Some(vec![72_000, 90_000, 120_000, 144_000])
         );
         let early = caps_text("1,3", 0, &[]);
-        assert_eq!(early, "cmd=caps;codecs=1,3;refresh=0;rates=;maxw=8192;maxh=4352");
+        assert_eq!(
+            early,
+            format!("cmd=caps;codecs=1,3;refresh=0;rates=;maxw=8192;maxh=4352;ver={}", env!("CARGO_PKG_VERSION"))
+        );
         let listed = caps_text("1,3", 93_000, &[72_000, 93_000, 144_000]);
         assert!(listed.contains("refresh=93000"));
         assert!(listed.contains("rates=72000,93000,144000"));

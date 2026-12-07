@@ -13,9 +13,10 @@ use super::widgets::{quality_picture, slider_value, write_slider};
 use super::{
     add_string, child, installoverlay, linktext, linkview, lock_model, model_snapshot, note_shown,
     paircode, redraw, redraw_control, select_value, selection, set_text, startup,
-    sync_update_footer, toggle_settings_sheet, CHOICES, ID_ADD_SCREEN, ID_AUDIO, ID_ENCODER,
-    ID_FPS, ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MONITOR, ID_QUALITY, ID_REMOVE_SCREEN, ID_SETTINGS,
-    ID_STARTUP, ID_STATUS, ID_UPDATE, MODEL, QUALITY_NAMES, ROUTES, ROUTE_LABELS, STARTUP_ON,
+    sync_update_footer, toggle_settings_sheet, CHOICES, ID_ADD_SCREEN, ID_AUDIO, ID_CHECK_UPDATE,
+    ID_ENCODER, ID_FPS, ID_HEADSET_APP, ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MONITOR, ID_QUALITY,
+    ID_REMOVE_SCREEN, ID_SETTINGS, ID_STARTUP, ID_STATUS, ID_UPDATE, MODEL, QUALITY_NAMES, ROUTES,
+    ROUTE_LABELS, STARTUP_ON,
 };
 
 pub fn refresh(hwnd: HWND, hub: &ControlHub) {
@@ -90,7 +91,12 @@ pub fn refresh(hwnd: HWND, hub: &ControlHub) {
     }
 
     let update_state = crate::updater::snapshot();
-    let update_changed = model.shown_update.as_ref() != Some(&update_state);
+    let check_state = crate::updater::check_status();
+    let headset_update = !model.scene && !model.overlay && crate::state::headset_update_available();
+    let update_changed = model.shown_update.as_ref() != Some(&update_state)
+        || model.shown_headset_update != Some(headset_update);
+    let check_changed = model.shown_check != Some(check_state);
+    let headset_btn_changed = model.shown_headset_update != Some(headset_update);
 
     if let Ok(mut model) = MODEL.lock() {
         model.shown_encoder = shown_encoder;
@@ -101,12 +107,22 @@ pub fn refresh(hwnd: HWND, hub: &ControlHub) {
         model.shown_switches = Some(switches);
         model.shown_light_mode = Some(light_mode);
         model.shown_update = Some(update_state.clone());
+        model.shown_check = Some(check_state);
+        model.shown_headset_update = Some(headset_update);
     }
     if update_changed {
-        let visible = update_state.button_label().is_some();
+        let visible = update_state.button_label().is_some() || headset_update;
         sync_update_footer(hwnd, visible);
         if visible {
             redraw_control(hwnd, ID_UPDATE);
+        }
+    }
+    if !theme_changed {
+        if check_changed {
+            redraw_control(hwnd, ID_CHECK_UPDATE);
+        }
+        if headset_btn_changed {
+            redraw_control(hwnd, ID_HEADSET_APP);
         }
     }
     if theme_changed {
@@ -154,8 +170,8 @@ pub fn on_command(hwnd: HWND, id: usize, notify: usize, hub: &ControlHub) {
         startup::toggle(hwnd, hub);
     } else if id == ID_SETTINGS && notify == BN_CLICKED as usize {
         toggle_settings_sheet(hwnd);
-    } else if id == ID_UPDATE && notify == BN_CLICKED as usize {
-        crate::updater::start_install();
+    } else if id == ID_CHECK_UPDATE && notify == BN_CLICKED as usize {
+        crate::updater::check_now();
     } else if id == ID_FPS && notify == BN_CLICKED as usize {
         let on = !crate::state::SHOW_FPS.load(Ordering::Relaxed);
         crate::state::SHOW_FPS.store(on, Ordering::Relaxed);

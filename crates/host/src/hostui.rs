@@ -28,7 +28,7 @@ mod win32;
 
 pub use actions::{on_command, refresh};
 pub(crate) use actions::{codec_label, fill_choices};
-pub use layout::{install, open_headset_app};
+pub use layout::{install, on_update_click, open_headset_app};
 pub(crate) use layout::{apply_sheet_visibility, sync_update_footer, toggle_settings_sheet};
 pub use paint::repaint;
 pub(crate) use paint::{choice_blocked, choice_text, combo_item_text};
@@ -60,6 +60,7 @@ pub const ID_SETTINGS: i32 = 213;
 pub const ID_LIGHT_MODE: i32 = 215;
 pub const ID_HEADSET_APP: i32 = 217;
 pub const ID_UPDATE: i32 = 218;
+pub const ID_CHECK_UPDATE: i32 = 219;
 
 pub(crate) const ROUTES: [&str; 3] = ["headset", "both", "pc"];
 pub(crate) const QUALITY_NAMES: [&str; 4] = ["Sharp", "Balanced", "Smooth", "Battery"];
@@ -125,6 +126,10 @@ pub(crate) struct Model {
     pub(crate) shown_light_mode: Option<bool>,
     /// Update banner state as last applied to the footer button.
     pub(crate) shown_update: Option<crate::updater::UpdateState>,
+    /// Manual check-for-updates button state inside the settings sheet.
+    pub(crate) shown_check: Option<crate::updater::CheckStatus>,
+    /// Whether the connected headset client is behind the host version.
+    pub(crate) shown_headset_update: Option<bool>,
 }
 
 pub(crate) static MODEL: Mutex<Model> = Mutex::new(Model {
@@ -141,6 +146,8 @@ pub(crate) static MODEL: Mutex<Model> = Mutex::new(Model {
     shown_switches: None,
     shown_light_mode: None,
     shown_update: None,
+    shown_check: None,
+    shown_headset_update: None,
 });
 
 pub(crate) struct ChoiceText {
@@ -196,7 +203,7 @@ pub fn handles(id: usize) -> bool {
             | ID_ADD_SCREEN
             | ID_REMOVE_SCREEN
             | ID_LINK_DEBUG
-            | ID_UPDATE
+            | ID_CHECK_UPDATE
     )
 }
 
@@ -219,6 +226,8 @@ pub(crate) fn model_snapshot() -> Option<Model> {
         shown_switches: model.shown_switches,
         shown_light_mode: model.shown_light_mode,
         shown_update: model.shown_update.clone(),
+        shown_check: model.shown_check,
+        shown_headset_update: model.shown_headset_update,
     })
 }
 

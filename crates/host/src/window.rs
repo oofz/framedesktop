@@ -355,6 +355,13 @@ unsafe extern "system" fn wnd_proc(
                 }
                 return LRESULT(0);
             }
+            if notify == BN_CLICKED as usize && id == hostui::ID_UPDATE as usize {
+                if let Some(state) = user_state(hwnd) {
+                    hostui::on_update_click(hwnd, &state.hub);
+                    hostui::refresh(hwnd, &state.hub);
+                }
+                return LRESULT(0);
+            }
             if hostui::handles(id) {
                 if let Some(state) = user_state(hwnd) {
                     hostui::on_command(hwnd, id, notify, &state.hub);

@@ -17,10 +17,10 @@ use super::widgets::{owner_button, slider, tonal_button};
 use super::{
     bits, child, combo, fill_choices, install_material_font, installoverlay, linktext, linkview, m3,
     paircode, px, rect, redraw, refresh, remember_fonts, resize_to_client, type_font, widget,
-    FIELD_H, FIELD_W, GAP, ID_ADD_SCREEN, ID_AUDIO, ID_ENCODER, ID_FPS, ID_HEADSET_APP,
-    ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MODE_SCENE, ID_MODE_STREAM, ID_MONITOR, ID_QUALITY,
-    ID_REMOVE_SCREEN, ID_SETTINGS, ID_STARTUP, ID_STATUS, ID_UPDATE, LABEL_H, LAYOUT, Layout,
-    MARGIN, MODEL, PAD, QUALITY_NAMES, ROW, SECTION, SETTINGS_SHEET_OPEN, SS_CENTERIMAGE,
+    FIELD_H, FIELD_W, GAP, ID_ADD_SCREEN, ID_AUDIO, ID_CHECK_UPDATE, ID_ENCODER, ID_FPS,
+    ID_HEADSET_APP, ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MODE_SCENE, ID_MODE_STREAM, ID_MONITOR,
+    ID_QUALITY, ID_REMOVE_SCREEN, ID_SETTINGS, ID_STARTUP, ID_STATUS, ID_UPDATE, LABEL_H, LAYOUT,
+    Layout, MARGIN, MODEL, PAD, QUALITY_NAMES, ROW, SECTION, SETTINGS_SHEET_OPEN, SS_CENTERIMAGE,
     STARTUP_ON,
 };
 
@@ -201,6 +201,8 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
         + field_h
         + row
         + field_h
+        + row
+        + field_h
         + if show_headset_btn { row + field_h } else { 0 }
         + pad;
     let general_card = rect(margin, sheet_y, card_w, general_h);
@@ -254,11 +256,24 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
         owner_button(fps);
         let _ = unsafe { ShowWindow(fps, SW_HIDE) };
     }
+    tonal_button(
+        hwnd,
+        x,
+        switch_y + 3 * (field_h + row),
+        field_w,
+        field_h,
+        ID_CHECK_UPDATE,
+        "Check for updates",
+        &body_font,
+    );
+    if let Some(btn) = child(hwnd, ID_CHECK_UPDATE) {
+        let _ = unsafe { ShowWindow(btn, SW_HIDE) };
+    }
     if show_headset_btn {
         tonal_button(
             hwnd,
             x,
-            switch_y + 3 * (field_h + row),
+            switch_y + 4 * (field_h + row),
             field_w,
             field_h,
             ID_HEADSET_APP,
@@ -340,7 +355,7 @@ pub(crate) fn apply_sheet_visibility(hwnd: HWND) {
         set(id, !open && !pairing);
     }
     set(paircode::ID_PAIR_CODE, !open && pairing);
-    for id in [ID_LIGHT_MODE, ID_STARTUP, ID_FPS, ID_HEADSET_APP] {
+    for id in [ID_LIGHT_MODE, ID_STARTUP, ID_FPS, ID_CHECK_UPDATE, ID_HEADSET_APP] {
         set(id, open);
     }
     set(ID_UPDATE, UPDATE_BTN_VISIBLE.load(Ordering::Relaxed));
@@ -385,6 +400,14 @@ pub fn open_headset_app(hwnd: HWND, hub: &std::sync::Arc<ControlHub>) {
         toggle_settings_sheet(hwnd);
     }
     installoverlay::open_manual(hwnd, hub);
+}
+
+pub fn on_update_click(hwnd: HWND, hub: &std::sync::Arc<ControlHub>) {
+    if crate::updater::snapshot().button_label().is_some() {
+        crate::updater::start_install();
+    } else if crate::state::headset_update_available() {
+        open_headset_app(hwnd, hub);
+    }
 }
 
 pub(crate) fn toggle_settings_sheet(hwnd: HWND) {

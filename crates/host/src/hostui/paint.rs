@@ -148,7 +148,6 @@ pub(crate) fn paint_tonal(draw: &DrawItem) {
     let pal = m3::current();
     let label = match draw.ctl_id as i32 {
         ID_ADD_SCREEN => "Add screen",
-        ID_HEADSET_APP => "Headset app",
         _ => "Remove screen",
     };
     paint_button(draw, label, pal.secondary_container, pal.on_secondary_container);
@@ -163,21 +162,41 @@ pub(crate) fn paint_settings_tab(draw: &DrawItem) {
     }
 }
 
+pub(crate) fn paint_headset_app(draw: &DrawItem) {
+    let pal = m3::current();
+    if crate::state::headset_update_available() {
+        paint_button(draw, "Update headset app", pal.primary, pal.on_primary);
+    } else {
+        paint_button(draw, "Headset app", pal.secondary_container, pal.on_secondary_container);
+    }
+}
+
+pub(crate) fn paint_check_update(draw: &DrawItem) {
+    let pal = m3::current();
+    let label = crate::updater::check_status().button_label();
+    paint_button(draw, label, pal.secondary_container, pal.on_secondary_container);
+}
+
 pub(crate) fn paint_update(draw: &DrawItem) {
     let pal = m3::current();
     let state = crate::updater::snapshot();
-    let Some(label) = state.button_label() else {
-        unsafe {
-            let _ = FillRect(draw.hdc, &draw.rc_item, brush(colors().page));
-        }
+    if let Some(label) = state.button_label() {
+        let (container, content) = if state.is_prominent() {
+            (pal.primary, pal.on_primary)
+        } else {
+            (pal.secondary_container, pal.on_secondary_container)
+        };
+        paint_button_on(draw, &label, colors().page, container, content);
         return;
-    };
-    let (container, content) = if state.is_prominent() {
-        (pal.primary, pal.on_primary)
-    } else {
-        (pal.secondary_container, pal.on_secondary_container)
-    };
-    paint_button_on(draw, &label, colors().page, container, content);
+    }
+    let standalone = model_snapshot().is_some_and(|m| !m.scene && !m.overlay);
+    if standalone && crate::state::headset_update_available() {
+        paint_button_on(draw, "Update headset app", colors().page, pal.primary, pal.on_primary);
+        return;
+    }
+    unsafe {
+        let _ = FillRect(draw.hdc, &draw.rc_item, brush(colors().page));
+    }
 }
 
 pub(crate) fn paint_mode(draw: &DrawItem) {
@@ -460,7 +479,9 @@ pub(crate) fn paint_combo_item(lparam: LPARAM) -> bool {
         let draw = DrawItem { hdc, ..draw };
         match draw.ctl_id as i32 {
             ID_QUALITY => paint_slider(&draw),
-            ID_ADD_SCREEN | ID_REMOVE_SCREEN | ID_HEADSET_APP => paint_tonal(&draw),
+            ID_ADD_SCREEN | ID_REMOVE_SCREEN => paint_tonal(&draw),
+            ID_HEADSET_APP => paint_headset_app(&draw),
+            ID_CHECK_UPDATE => paint_check_update(&draw),
             ID_MODE_SCENE | ID_MODE_STREAM => paint_mode(&draw),
             ID_SETTINGS => paint_settings_tab(&draw),
             ID_UPDATE => paint_update(&draw),

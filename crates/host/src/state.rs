@@ -87,6 +87,30 @@ pub static PAIRING_REQUIRED: AtomicBool = AtomicBool::new(false);
 pub static PROTOCOL_MISMATCH: AtomicBool = AtomicBool::new(false);
 /// Socket address of the streaming client. Empty while no client is connected.
 pub static CLIENT_ADDR: Mutex<String> = Mutex::new(String::new());
+/// Reported version of the connected headset client (`ver=` in caps, or `"0.0.0"` for pre-0.1.3 clients).
+static CLIENT_VERSION: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_client_version(ver: &str) {
+    if let Ok(mut guard) = CLIENT_VERSION.lock() {
+        *guard = ver.to_string();
+    }
+}
+
+pub fn client_version() -> String {
+    CLIENT_VERSION.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// True when a headset client is connected and running an older version than this host.
+pub fn headset_update_available() -> bool {
+    if !CLIENT_CONNECTED.load(Ordering::Relaxed) {
+        return false;
+    }
+    let ver = client_version();
+    if ver.is_empty() {
+        return false;
+    }
+    crate::updater::is_newer(&ver, crate::updater::current_version())
+}
 /// Bytes currently queued in the network outbox (backpressure, S1).
 pub static OUTBOX_BYTES: AtomicU64 = AtomicU64::new(0);
 /// Pacing floor, bit/s (E83). During a congestion-backoff cooldown the sender
@@ -610,5 +634,28 @@ mod tests {
         assert!(take_leave_steamvr());
         assert!(!take_leave_steamvr());
         APP_EXIT.store(EXIT_NONE, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn headset_update_available_detects_older_and_legacy_clients() {
+        CLIENT_CONNECTED.store(false, Ordering::Relaxed);
+        set_client_version("0.0.0");
+        assert!(!headset_update_available(), "disconnected headset must not prompt");
+
+        CLIENT_CONNECTED.store(true, Ordering::Relaxed);
+        set_client_version("0.0.0");
+        assert!(headset_update_available(), "legacy client without ver= must prompt");
+
+        set_client_version("0.1.2");
+        assert!(headset_update_available(), "older client version must prompt");
+
+        set_client_version(crate::updater::current_version());
+        assert!(!headset_update_available(), "matching version must not prompt");
+
+        set_client_version("99.0.0");
+        assert!(!headset_update_available(), "newer headset client must not prompt");
+
+        CLIENT_CONNECTED.store(false, Ordering::Relaxed);
+        set_client_version("");
     }
 }

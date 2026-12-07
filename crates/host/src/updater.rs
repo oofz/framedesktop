@@ -13,10 +13,30 @@ mod http;
 mod release;
 mod replace;
 
+pub use release::is_newer;
 use release::{
-    is_allowed_download_url, is_newer, parse_latest_release, parse_sha256_for, ReleaseInfo,
-    ASSET_EXE, RELEASES_API_URL,
+    is_allowed_download_url, parse_latest_release, parse_sha256_for, ReleaseInfo, ASSET_EXE,
+    RELEASES_API_URL,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Failed,
+}
+
+impl CheckStatus {
+    pub fn button_label(self) -> &'static str {
+        match self {
+            CheckStatus::Idle => "Check for updates",
+            CheckStatus::Checking => "Checking for updates...",
+            CheckStatus::UpToDate => "Up to date",
+            CheckStatus::Failed => "Check failed, retry",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {
@@ -78,17 +98,20 @@ impl UpdateState {
 
 struct Inner {
     state: UpdateState,
+    check: CheckStatus,
     release: Option<ReleaseInfo>,
     restart_exe: Option<PathBuf>,
 }
 
 static INNER: Mutex<Inner> = Mutex::new(Inner {
     state: UpdateState::Idle,
+    check: CheckStatus::Idle,
     release: None,
     restart_exe: None,
 });
 
 static CHECK_STARTED: AtomicBool = AtomicBool::new(false);
+static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -108,19 +131,48 @@ pub fn snapshot() -> UpdateState {
         .unwrap_or(UpdateState::Idle)
 }
 
+pub fn check_status() -> CheckStatus {
+    INNER
+        .lock()
+        .map(|guard| guard.check)
+        .unwrap_or(CheckStatus::Idle)
+}
+
 pub fn take_restart_exe() -> Option<PathBuf> {
     INNER.lock().ok().and_then(|mut guard| guard.restart_exe.take())
 }
 
-/// Starts a single non-blocking background check against GitHub Releases.
+/// Starts a single non-blocking background check against GitHub Releases on launch.
 pub fn spawn_check() {
     if CHECK_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let _ = std::thread::Builder::new()
+    spawn_check_worker(true);
+}
+
+/// Triggers an on-demand update check from Settings -> Check for updates.
+pub fn check_now() {
+    if !matches!(snapshot(), UpdateState::Idle | UpdateState::Failed { .. } | UpdateState::OpenedBrowser { .. }) {
+        return;
+    }
+    spawn_check_worker(false);
+}
+
+fn spawn_check_worker(startup_delay: bool) {
+    if CHECK_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if !startup_delay {
+        if let Ok(mut guard) = INNER.lock() {
+            guard.check = CheckStatus::Checking;
+        }
+    }
+    let spawned = std::thread::Builder::new()
         .name("update-check".into())
-        .spawn(|| {
-            std::thread::sleep(Duration::from_millis(1500));
+        .spawn(move || {
+            if startup_delay {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
             match check_once() {
                 Ok(Some(info)) => {
                     crate::devlog::action(format!(
@@ -132,6 +184,7 @@ pub fn spawn_check() {
                         guard.state = UpdateState::Available {
                             version: info.version.clone(),
                         };
+                        guard.check = CheckStatus::Idle;
                         guard.release = Some(info);
                     }
                 }
@@ -140,12 +193,26 @@ pub fn spawn_check() {
                         "update check: up to date (v{})",
                         current_version()
                     ));
+                    if !startup_delay {
+                        if let Ok(mut guard) = INNER.lock() {
+                            guard.check = CheckStatus::UpToDate;
+                        }
+                    }
                 }
                 Err(err) => {
                     crate::devlog::action(format!("update check skipped: {err:#}"));
+                    if !startup_delay {
+                        if let Ok(mut guard) = INNER.lock() {
+                            guard.check = CheckStatus::Failed;
+                        }
+                    }
                 }
             }
+            CHECK_IN_FLIGHT.store(false, Ordering::SeqCst);
         });
+    if spawned.is_err() {
+        CHECK_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
 }
 
 fn check_once() -> Result<Option<ReleaseInfo>> {

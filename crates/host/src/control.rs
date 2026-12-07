@@ -348,6 +348,14 @@ fn handle_sealed(mut stream: TcpStream, hub: Arc<ControlHub>) {
                 if let Some(refresh) = control_get(&text, "refresh").and_then(|v| v.parse::<u32>().ok()) {
                     crate::note_headset_hz(refresh);
                 }
+                let client_ver = control_get(&text, "ver").unwrap_or("0.0.0");
+                crate::state::set_client_version(client_ver);
+                if crate::updater::is_newer(client_ver, crate::updater::current_version()) {
+                    crate::devlog::action(format!(
+                        "headset client v{client_ver} is behind host v{}",
+                        crate::updater::current_version()
+                    ));
+                }
                 let _ = write_control(&mut stream, &send_key, DIR_HOST, &mut send_seq, &monitors_message());
                 // Arm a client that can ride a no-IDR recovery. Unset knob:
                 // say nothing, and the client keeps today's IDR path.
