@@ -1,5 +1,7 @@
 //! Desktop Duplication of the primary monitor.
 
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result};
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
@@ -80,8 +82,10 @@ pub struct CursorFrame {
 pub struct Capture {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
-    duplication: IDXGIOutputDuplication,
-    output1: IDXGIOutput1,
+    duplication: Option<IDXGIOutputDuplication>,
+    recreate_after: Option<Instant>,
+    duplication_lost: bool,
+    last_recreate_err: Option<String>,
     pub width: u32,
     pub height: u32,
     pub enc_width: u32,
@@ -153,8 +157,10 @@ impl Capture {
             Ok(Self {
                 device,
                 context,
-                duplication,
-                output1,
+                duplication: Some(duplication),
+                recreate_after: None,
+                duplication_lost: false,
+                last_recreate_err: None,
                 width,
                 height,
                 enc_width,
@@ -190,22 +196,52 @@ impl Capture {
 
     /// Waits at most `timeout_ms` for a changed desktop frame.
     pub fn acquire_within(&mut self, timeout_ms: u32) -> Result<Option<ID3D11Texture2D>> {
+        if self.duplication.is_none() {
+            if self.recreate_after.is_some_and(|at| Instant::now() < at) {
+                return Ok(None);
+            }
+            self.recreate_duplication();
+            if self.duplication.is_none() {
+                return Ok(None);
+            }
+        }
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource = None;
-            match self.duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource) {
-                Ok(()) => {}
+            let acquire_res = self
+                .duplication
+                .as_ref()
+                .expect("duplication checked above")
+                .AcquireNextFrame(timeout_ms, &mut info, &mut resource);
+            match acquire_res {
+                Ok(()) => {
+                    if self.duplication_lost {
+                        self.duplication_lost = false;
+                        self.last_recreate_err = None;
+                        crate::devlog::action("desktop duplication recovered");
+                    }
+                }
                 Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
-                // A fullscreen app, UAC, or an anti-cheat desktop switch drops the
-                // duplication. Recreate it and keep running; never exit here.
+                // A monitor sleep, lock screen, fullscreen switch, or UAC drops
+                // the duplication and can invalidate `IDXGIOutput1`. Drop the
+                // old duplication, refresh the DXGI factory/output, and retry
+                // with backoff instead of spinning at 144 Hz.
                 Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => {
-                    crate::devlog::action("desktop duplication access lost, recreating");
-                    self.recreate_duplication();
+                    if !self.duplication_lost {
+                        self.duplication_lost = true;
+                        crate::devlog::action("desktop duplication access lost, recreating");
+                    }
+                    self.drop_duplication_and_backoff();
                     return Ok(None);
                 }
                 Err(err) => {
-                    crate::devlog::action(format!("acquire frame error, recreating: {err}"));
-                    self.recreate_duplication();
+                    let msg = format!("{err}");
+                    if self.last_recreate_err.as_deref() != Some(msg.as_str()) {
+                        self.last_recreate_err = Some(msg);
+                        crate::devlog::action(format!("acquire frame error, recreating: {err}"));
+                    }
+                    self.duplication_lost = true;
+                    self.drop_duplication_and_backoff();
                     return Ok(None);
                 }
             }
@@ -232,28 +268,29 @@ impl Capture {
                     self.shape_buffer.resize(info.PointerShapeBufferSize as usize, 0);
                 }
                 let buffer = self.shape_buffer.as_mut_slice();
-                if self
-                    .duplication
-                    .GetFramePointerShape(
-                        buffer.len() as u32,
-                        buffer.as_mut_ptr() as *mut _,
-                        &mut required,
-                        &mut shape_info,
-                    )
-                    .is_ok()
-                {
-                    let used = (required as usize).min(buffer.len());
-                    self.cursor.shape_type = shape_info.Type;
-                    self.cursor.width = shape_info.Width;
-                    self.cursor.height = shape_info.Height;
-                    self.cursor.pitch = shape_info.Pitch;
-                    self.cursor.hot_x = shape_info.HotSpot.x;
-                    self.cursor.hot_y = shape_info.HotSpot.y;
-                    self.cursor.shape = buffer[..used].to_vec();
-                    crate::devlog::action(format!(
-                        "cursor shape type={} {}x{} hot={},{}",
-                        shape_info.Type, shape_info.Width, shape_info.Height, shape_info.HotSpot.x, shape_info.HotSpot.y
-                    ));
+                if let Some(dup) = self.duplication.as_ref() {
+                    if dup
+                        .GetFramePointerShape(
+                            buffer.len() as u32,
+                            buffer.as_mut_ptr() as *mut _,
+                            &mut required,
+                            &mut shape_info,
+                        )
+                        .is_ok()
+                    {
+                        let used = (required as usize).min(buffer.len());
+                        self.cursor.shape_type = shape_info.Type;
+                        self.cursor.width = shape_info.Width;
+                        self.cursor.height = shape_info.Height;
+                        self.cursor.pitch = shape_info.Pitch;
+                        self.cursor.hot_x = shape_info.HotSpot.x;
+                        self.cursor.hot_y = shape_info.HotSpot.y;
+                        self.cursor.shape = buffer[..used].to_vec();
+                        crate::devlog::action(format!(
+                            "cursor shape type={} {}x{} hot={},{}",
+                            shape_info.Type, shape_info.Width, shape_info.Height, shape_info.HotSpot.x, shape_info.HotSpot.y
+                        ));
+                    }
                 }
             }
             let resource = resource.context("duplication frame had no resource")?;
@@ -267,20 +304,60 @@ impl Capture {
     }
 
     pub fn release(&self) {
-        unsafe {
-            let _ = self.duplication.ReleaseFrame();
+        if let Some(dup) = self.duplication.as_ref() {
+            unsafe {
+                let _ = dup.ReleaseFrame();
+            }
         }
     }
 
-    /// Rebuilds the duplication after an access loss. Failure is not fatal: the
-    /// next `acquire` retries, so a secure desktop that holds the output just
-    /// pauses capture instead of exiting the host.
+    fn drop_duplication_and_backoff(&mut self) {
+        if let Some(old) = self.duplication.take() {
+            unsafe {
+                let _ = old.ReleaseFrame();
+            }
+            drop(old);
+        }
+        self.recreate_after = Some(Instant::now() + Duration::from_millis(250));
+    }
+
+    /// Rebuilds the DXGI output and duplication after an access loss. Dropping
+    /// the old `IDXGIOutputDuplication` and re-creating `IDXGIFactory1` before
+    /// `DuplicateOutput` is required so monitor sleep / desktop switches do not
+    /// leave a stale `IDXGIOutput1` that returns `DXGI_ERROR_ACCESS_LOST` forever.
     fn recreate_duplication(&mut self) {
-        unsafe {
-            let _ = self.duplication.ReleaseFrame();
-            match self.output1.DuplicateOutput(&self.device) {
-                Ok(duplication) => self.duplication = duplication,
-                Err(err) => crate::devlog::error(format!("recreate duplication: {err}")),
+        if let Some(old) = self.duplication.take() {
+            unsafe {
+                let _ = old.ReleaseFrame();
+            }
+            drop(old);
+        }
+        let result: Result<IDXGIOutputDuplication> = (|| unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+            let (_adapter, output) = output_at(&factory, self.monitor_index)?;
+            let output1: IDXGIOutput1 = output.cast().context("IDXGIOutput1")?;
+            if let Ok(desc) = output.GetDesc() {
+                let rect = desc.DesktopCoordinates;
+                self.origin_x = rect.left;
+                self.origin_y = rect.top;
+                self.refresh_hz = refresh_hz(&desc);
+            }
+            output1
+                .DuplicateOutput(&self.device)
+                .context("DuplicateOutput")
+        })();
+        match result {
+            Ok(duplication) => {
+                self.duplication = Some(duplication);
+                self.recreate_after = None;
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                if self.last_recreate_err.as_deref() != Some(msg.as_str()) {
+                    self.last_recreate_err = Some(msg);
+                    crate::devlog::error(format!("recreate duplication: {err:#}"));
+                }
+                self.recreate_after = Some(Instant::now() + Duration::from_millis(250));
             }
         }
     }
@@ -343,8 +420,10 @@ pub fn open_shared(device: &ID3D11Device, context: &ID3D11DeviceContext, index: 
         Ok(Capture {
             device: device.clone(),
             context: context.clone(),
-            duplication,
-            output1,
+            duplication: Some(duplication),
+            recreate_after: None,
+            duplication_lost: false,
+            last_recreate_err: None,
             width,
             height,
             enc_width,

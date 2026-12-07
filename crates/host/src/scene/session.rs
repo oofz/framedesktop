@@ -217,12 +217,16 @@ pub(super) fn recommended_size(vr: &Vr) -> Result<(u32, u32)> {
 }
 
 pub(super) fn hmd_standby(vr: &Vr) -> bool {
+    static LAST_LEVEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
     unsafe {
         let Some(get) = (*vr.system).GetTrackedDeviceActivityLevel else {
             return false;
         };
-        get(sys::k_unTrackedDeviceIndex_Hmd)
-            == sys::EDeviceActivityLevel_k_EDeviceActivityLevel_Standby
+        let level = get(sys::k_unTrackedDeviceIndex_Hmd);
+        if LAST_LEVEL.swap(level, Ordering::Relaxed) != level {
+            crate::devlog::action(format!("scene hmd activity level={level}"));
+        }
+        level == sys::EDeviceActivityLevel_k_EDeviceActivityLevel_Standby
     }
 }
 
