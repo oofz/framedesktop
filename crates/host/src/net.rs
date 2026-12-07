@@ -120,6 +120,7 @@ fn attach_client(
     *skip_until_key = true;
     want_key.store(true, Ordering::Relaxed);
     state::CLIENT_CONNECTED.store(true, Ordering::Relaxed);
+    state::USER_PRESENT.store(true, Ordering::Relaxed);
     if let Ok(mut addr) = state::CLIENT_ADDR.lock() {
         *addr = from.to_string();
     }
@@ -485,6 +486,7 @@ pub fn serve(
             && last_seen.elapsed() > Duration::from_secs(5)
         {
             state::CLIENT_CONNECTED.store(false, Ordering::Relaxed);
+            state::USER_PRESENT.store(true, Ordering::Relaxed);
             if let Ok(mut addr) = state::CLIENT_ADDR.lock() {
                 addr.clear();
             }

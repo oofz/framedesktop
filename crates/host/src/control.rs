@@ -350,6 +350,7 @@ fn handle_sealed(mut stream: TcpStream, hub: Arc<ControlHub>) {
                 }
                 let client_ver = control_get(&text, "ver").unwrap_or("0.0.0");
                 crate::state::set_client_version(client_ver);
+                crate::state::USER_PRESENT.store(true, Ordering::Relaxed);
                 if crate::updater::is_newer(client_ver, crate::updater::current_version()) {
                     crate::devlog::action(format!(
                         "headset client v{client_ver} is behind host v{}",
@@ -470,6 +471,21 @@ fn handle_sealed(mut stream: TcpStream, hub: Arc<ControlHub>) {
                     crate::hostsys::leave_steamvr();
                 }
                 crate::devlog::action(format!("leave steamvr accepted={accepted}"));
+            }
+            Some("presence") => {
+                if let Some(present) = control_get(&text, "present").and_then(|v| match v {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                }) {
+                    let prev = crate::state::USER_PRESENT.swap(present, Ordering::Relaxed);
+                    if present && !prev {
+                        hub.want_key.store(true, Ordering::Relaxed);
+                        crate::devlog::action("headset presence returned, resuming stream");
+                    } else if !present && prev {
+                        crate::devlog::action("headset presence absent, pausing stream");
+                    }
+                }
             }
             Some("vr_state_req") => {
                 let machine = hub.vr.lock().unwrap();

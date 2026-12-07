@@ -169,6 +169,7 @@ impl Drop for SceneRun {
     fn drop(&mut self) {
         crate::state::SCENE_ACTIVE.store(false, Ordering::Relaxed);
         crate::state::SCENE_FPS.store(0, Ordering::Relaxed);
+        crate::state::USER_PRESENT.store(true, Ordering::Relaxed);
     }
 }
 
@@ -246,9 +247,39 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
             }
         }
     }
+    let mut standby_since: Option<std::time::Instant> = None;
+    let mut standby_paused = false;
     log_scene_marks();
     while !stop.load(Ordering::Relaxed) {
         pump_window_messages();
+        let leaving = crate::state::APP_EXIT.load(Ordering::SeqCst);
+        if leaving == crate::state::EXIT_STEAMVR_CLOSED || leaving == crate::state::EXIT_TO_STREAM {
+            stop.store(true, Ordering::Relaxed);
+            return Ok(());
+        }
+        if poll_quit(vr, stop) {
+            return Ok(());
+        }
+        if hmd_standby(vr) {
+            let since = *standby_since.get_or_insert_with(std::time::Instant::now);
+            if !standby_paused && since.elapsed() >= Duration::from_millis(1500) {
+                standby_paused = true;
+                crate::state::USER_PRESENT.store(false, Ordering::Relaxed);
+                crate::state::SCENE_FPS.store(0, Ordering::Relaxed);
+                crate::devlog::action("scene headset standby, pausing capture and render");
+            }
+            if standby_paused {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        } else if standby_since.take().is_some() && standby_paused {
+            standby_paused = false;
+            crate::state::USER_PRESENT.store(true, Ordering::Relaxed);
+            frame_at = std::time::Instant::now();
+            fps_frames = 0;
+            fps_window = std::time::Instant::now();
+            crate::devlog::action("scene headset active, resuming render");
+        }
         let poses = wait_poses(vr, &mut logged_pose)?;
         let leaving = crate::state::APP_EXIT.load(Ordering::SeqCst);
         if leaving == crate::state::EXIT_STEAMVR_CLOSED || leaving == crate::state::EXIT_TO_STREAM {

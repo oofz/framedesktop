@@ -116,12 +116,15 @@ pub(crate) fn capture_loop(
             tally = CaptureTally::default();
             tally_at = Instant::now();
         }
-        // SteamVR owns the headset: pause capture and encode (V1).
-        // Overlay mode is the exception: the dashboard tab only exists while SteamVR runs.
+        // SteamVR owns the headset, or the headset proximity sensor reports
+        // absence: pause capture and encode. Overlay mode ignores this.
+        let overlay_mode = state::OVERLAY_MODE.load(Ordering::Relaxed);
         if overlay::should_pause_capture(
             state::STEAMVR_ACTIVE.load(Ordering::Relaxed),
-            state::OVERLAY_MODE.load(Ordering::Relaxed),
-        ) {
+            overlay_mode,
+        ) || (!overlay_mode && !state::USER_PRESENT.load(Ordering::Relaxed))
+        {
+            next = Instant::now();
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }

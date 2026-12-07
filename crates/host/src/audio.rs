@@ -669,6 +669,13 @@ fn capture_loop(
             }
             Err(err) => return Err(err.into()),
         }
+        if !crate::state::USER_PRESENT.load(Ordering::Relaxed) {
+            unsafe { capture.ReleaseBuffer(frames)? };
+            pending.clear();
+            pcm.clear();
+            position = 0.0;
+            continue;
+        }
         let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
         let frame_bytes = source.channels as usize * bytes_per_sample;
         if !data.is_null() && frames > 0 {

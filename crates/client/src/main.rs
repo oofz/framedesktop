@@ -53,6 +53,8 @@ mod clientnet;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod compose;
 mod curve;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod presence;
 mod cursoroverlay;
 mod extras;
 mod font;
@@ -299,6 +301,7 @@ fn run() -> anyhow::Result<()> {
     let mut prev_view_main = false;
     let mut current_yaw = 0.0f32;
     let mut head_pos = Vec3::new(0.0, 1.6, 0.0);
+    let mut presence = presence::PresenceTracker::new();
     let mut event_storage = xr::EventDataBuffer::new();
     let mut session_running = false;
     let mut session_state = xr::SessionState::UNKNOWN;
@@ -308,6 +311,16 @@ fn run() -> anyhow::Result<()> {
     let mut last_summary = Instant::now();
     let mut local_submitted = 0u64;
     let view_type = xr::ViewConfigurationType::PRIMARY_STEREO;
+
+    let notify_presence = |present: bool, input_tx: &std::sync::mpsc::Sender<Out>, shared: &Arc<Shared>| {
+        let _ = input_tx.send(Out::Control(presence::control_message(present).to_string()));
+        if present {
+            shared.want_local_keyframe.store(true, Ordering::Relaxed);
+            devlog::action("headset present, resuming stream");
+        } else {
+            devlog::action("headset absent, pausing stream and rendering");
+        }
+    };
 
     'main_loop: loop {
         while let Some(event) = xr_instance.poll_event(&mut event_storage).unwrap() {
@@ -324,20 +337,36 @@ fn run() -> anyhow::Result<()> {
                         xr::SessionState::STOPPING => {
                             session.end().ok();
                             session_running = false;
+                            if let Some(present) = presence.force_absent(Instant::now()) {
+                                notify_presence(present, &input_tx, &shared);
+                            }
                         }
                         xr::SessionState::FOCUSED => {
                             if shared.steamvr_active.swap(false, Ordering::Relaxed) {
                                 shared.want_local_keyframe.store(true, Ordering::Relaxed);
                                 devlog::action("focus returned, desktop resume requested");
                             }
+                            if let Some(present) = presence.note_present(true, Instant::now()) {
+                                notify_presence(present, &input_tx, &shared);
+                            }
                         }
                         xr::SessionState::EXITING | xr::SessionState::LOSS_PENDING => break 'main_loop,
                         _ => {}
                     }
                 }
+                UserPresenceChangedEXT(ev) => {
+                    let now_present = ev.is_user_present();
+                    devlog::action(format!("user presence {now_present}"));
+                    if let Some(present) = presence.note_present(now_present, Instant::now()) {
+                        notify_presence(present, &input_tx, &shared);
+                    }
+                }
                 InstanceLossPending(_) => break 'main_loop,
                 _ => {}
             }
+        }
+        if let Some(present) = presence.tick(Instant::now()) {
+            notify_presence(present, &input_tx, &shared);
         }
         if !session_running {
             if last_summary.elapsed() >= Duration::from_secs(1) {
@@ -354,11 +383,12 @@ fn run() -> anyhow::Result<()> {
         }
         let frame_state = frame_wait.wait().context("wait frame")?;
         frame_stream.begin().context("begin frame")?;
-        let show = frame_state.should_render
+        let show = (frame_state.should_render
             || matches!(
                 session_state,
                 xr::SessionState::FOCUSED | xr::SessionState::VISIBLE | xr::SessionState::SYNCHRONIZED
-            );
+            ))
+            && (!presence.is_paused() || args.pattern());
         if !show {
             frame_stream.end(frame_state.predicted_display_time, blend, &[]).ok();
             continue;

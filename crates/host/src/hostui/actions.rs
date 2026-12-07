@@ -389,6 +389,9 @@ pub(crate) fn connection_line(
     pair_code: &str,
 ) -> String {
     if scene {
+        if !crate::state::USER_PRESENT.load(Ordering::Relaxed) {
+            return "SteamVR, headset resting".to_string();
+        }
         let fps = crate::state::SCENE_FPS.load(Ordering::Relaxed);
         if crate::state::SHOW_FPS.load(Ordering::Relaxed) {
             if let Some(text) = linktext::fps_label((fps > 0).then_some(fps)) {
@@ -401,6 +404,9 @@ pub(crate) fn connection_line(
         return "SteamVR dashboard".to_string();
     }
     if connected && !client.is_empty() {
+        if !crate::state::USER_PRESENT.load(Ordering::Relaxed) {
+            return format!("Connected {client}, paused (headset off)");
+        }
         let mbps = crate::state::BITRATE_BPS.load(Ordering::Relaxed) / 1_000_000;
         format!("Connected {client}, {mbps} Mbit/s")
     } else if !pair_code.is_empty() {

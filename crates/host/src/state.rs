@@ -80,6 +80,9 @@ static VR_LAUNCH_PUSH: AtomicBool = AtomicBool::new(false);
 /// Desktop settings window is on screen.
 pub static WINDOW_OPEN: AtomicBool = AtomicBool::new(true);
 pub static CLIENT_CONNECTED: AtomicBool = AtomicBool::new(false);
+/// False while the headset proximity / presence sensor reports the user took
+/// the headset off (XR_EXT_user_presence in standalone, HMD Standby in SteamVR).
+pub static USER_PRESENT: AtomicBool = AtomicBool::new(true);
 /// Stream host is waiting for a headset to enter the on-screen code.
 pub static PAIRING_REQUIRED: AtomicBool = AtomicBool::new(false);
 /// A headset tried to connect with an incompatible protocol version; the UI

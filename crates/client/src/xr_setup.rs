@@ -100,11 +100,12 @@ mod linux {
             if cylinder_ext {
                 enabled.khr_composition_layer_cylinder = true;
             }
+            let presence_ext = available.ext_user_presence;
+            if presence_ext {
+                enabled.ext_user_presence = true;
+            }
             devlog::action(format!("refresh-rate extension {refresh_ext}"));
-            devlog::action(format!(
-                "user-presence extension {}",
-                extension_present(&available, "XR_EXT_user_presence")
-            ));
+            devlog::action(format!("user-presence extension {presence_ext}"));
             let instance = entry
                 .create_instance(
                     &xr::ApplicationInfo {

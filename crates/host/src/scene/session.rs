@@ -216,6 +216,16 @@ pub(super) fn recommended_size(vr: &Vr) -> Result<(u32, u32)> {
     }
 }
 
+pub(super) fn hmd_standby(vr: &Vr) -> bool {
+    unsafe {
+        let Some(get) = (*vr.system).GetTrackedDeviceActivityLevel else {
+            return false;
+        };
+        get(sys::k_unTrackedDeviceIndex_Hmd)
+            == sys::EDeviceActivityLevel_k_EDeviceActivityLevel_Standby
+    }
+}
+
 pub(super) fn wait_poses(vr: &Vr, logged: &mut bool) -> Result<[sys::TrackedDevicePose_t; 64]> {
     unsafe {
         let wait = (*vr.compositor).WaitGetPoses.context("WaitGetPoses missing")?;
