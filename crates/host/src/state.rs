@@ -74,6 +74,9 @@ pub static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 pub static HEADSET_STATS: AtomicBool = AtomicBool::new(false);
 /// 1 asks the control thread to tell the headset to hide the strip, 2 to show it.
 pub static HEADSET_STATS_PUSH: AtomicU8 = AtomicU8::new(0);
+/// Asks the control thread to tell the connected headset that the PC is
+/// launching SteamVR so the standalone client steps aside cleanly.
+static VR_LAUNCH_PUSH: AtomicBool = AtomicBool::new(false);
 /// Desktop settings window is on screen.
 pub static WINDOW_OPEN: AtomicBool = AtomicBool::new(true);
 pub static CLIENT_CONNECTED: AtomicBool = AtomicBool::new(false);
@@ -181,6 +184,21 @@ pub fn take_headset_stats_push() -> Option<String> {
     }
 }
 
+/// Queue a `cmd=vr_state;state=launching` notice for the connected headset.
+pub fn request_client_vr_yield() {
+    VR_LAUNCH_PUSH.store(true, Ordering::SeqCst);
+}
+
+/// Consume the pending VR-launch notice inside the control thread.
+pub fn take_client_vr_yield() -> bool {
+    VR_LAUNCH_PUSH.swap(false, Ordering::SeqCst)
+}
+
+/// True while the control thread has not yet flushed the VR-launch notice.
+pub fn client_vr_yield_pending() -> bool {
+    VR_LAUNCH_PUSH.load(Ordering::SeqCst)
+}
+
 /// The headset reported its saved switch. Does not ask to send it back.
 pub fn note_headset_stats(on: bool) {
     HEADSET_STATS.store(on, Ordering::Relaxed);
@@ -283,6 +301,8 @@ pub const EXIT_TO_STREAM: u8 = 3;
 pub const EXIT_STEAMVR_CLOSED: u8 = 4;
 /// A game took the scene. Become the standalone host and return when that game leaves.
 pub const EXIT_YIELD_TO_GAME: u8 = 5;
+/// Self-updater replaced the executable; tear down cleanly and launch the new binary.
+pub const EXIT_UPDATE_RESTART: u8 = 6;
 
 pub static APP_EXIT: AtomicU8 = AtomicU8::new(EXIT_NONE);
 

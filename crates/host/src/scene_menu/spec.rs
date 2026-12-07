@@ -70,7 +70,7 @@ pub(crate) struct Section {
 
 pub(crate) const SECTIONS: [Section; 3] = [
     Section { title: "Screen", rows: &[Row::Size, Row::Curve, Row::Distance, Row::Height, Row::Tilt] },
-    Section { title: "Picture", rows: &[Row::Quality, Row::Sharpen, Row::Gamma] },
+    Section { title: "Picture", rows: &[Row::Quality, Row::Sharpen, Row::Gamma, Row::GameLook] },
     Section { title: "General", rows: &[Row::LightMode, Row::StartWithWindows, Row::ShowFrameRate] },
 ];
 
@@ -94,7 +94,7 @@ pub const SLIDER_TRACK_R: f32 = crate::scene_widgets::sheet_ui::TRACK_SPAN.1 * M
 /// Sheet width when the panel width or height is not a positive finite size.
 pub const MENU_WIDTH_M: f32 = 2.2;
 
-pub(super) const ROW_COUNT: usize = 13;
+pub(super) const ROW_COUNT: usize = 14;
 
 /// Menu bar under the quad. Standalone's SteamVR item reads Exit SteamVR here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +173,7 @@ pub enum Row {
     Quality,
     Sharpen,
     Gamma,
+    GameLook,
     LightMode,
     StartWithWindows,
     ShowFrameRate,
@@ -190,6 +191,7 @@ impl Row {
         Row::Quality,
         Row::Sharpen,
         Row::Gamma,
+        Row::GameLook,
         Row::LightMode,
         Row::StartWithWindows,
         Row::ShowFrameRate,
@@ -211,6 +213,7 @@ impl Row {
             Row::Quality => "Quality",
             Row::Sharpen => "Sharpen",
             Row::Gamma => "Gamma",
+            Row::GameLook => "Game look",
             Row::LightMode => "Light mode",
             Row::StartWithWindows => "Start with Windows",
             Row::ShowFrameRate => "Show frame rate",

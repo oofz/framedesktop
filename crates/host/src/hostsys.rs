@@ -197,7 +197,7 @@ pub fn leave_steamvr() -> bool {
     let result = unsafe {
         let verb = wide("open");
         let file = wide(&exe);
-        let params = wide("--quit");
+        let params = wide("vrmonitor://quit");
         ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),

@@ -29,7 +29,7 @@ mod win32;
 pub use actions::{on_command, refresh};
 pub(crate) use actions::{codec_label, fill_choices};
 pub use layout::{install, open_headset_app};
-pub(crate) use layout::{apply_sheet_visibility, toggle_settings_sheet};
+pub(crate) use layout::{apply_sheet_visibility, sync_update_footer, toggle_settings_sheet};
 pub use paint::repaint;
 pub(crate) use paint::{choice_blocked, choice_text, combo_item_text};
 pub use win32::{background_brush, control_color, fail_box, load_icon};
@@ -59,6 +59,7 @@ pub const ID_LINK_DEBUG: i32 = 212;
 pub const ID_SETTINGS: i32 = 213;
 pub const ID_LIGHT_MODE: i32 = 215;
 pub const ID_HEADSET_APP: i32 = 217;
+pub const ID_UPDATE: i32 = 218;
 
 pub(crate) const ROUTES: [&str; 3] = ["headset", "both", "pc"];
 pub(crate) const QUALITY_NAMES: [&str; 4] = ["Sharp", "Balanced", "Smooth", "Battery"];
@@ -122,6 +123,8 @@ pub(crate) struct Model {
     pub(crate) shown_switches: Option<(bool, bool)>,
     /// Light mode as last applied to the window frame and client area.
     pub(crate) shown_light_mode: Option<bool>,
+    /// Update banner state as last applied to the footer button.
+    pub(crate) shown_update: Option<crate::updater::UpdateState>,
 }
 
 pub(crate) static MODEL: Mutex<Model> = Mutex::new(Model {
@@ -137,6 +140,7 @@ pub(crate) static MODEL: Mutex<Model> = Mutex::new(Model {
     shown_fps: 0,
     shown_switches: None,
     shown_light_mode: None,
+    shown_update: None,
 });
 
 pub(crate) struct ChoiceText {
@@ -192,6 +196,7 @@ pub fn handles(id: usize) -> bool {
             | ID_ADD_SCREEN
             | ID_REMOVE_SCREEN
             | ID_LINK_DEBUG
+            | ID_UPDATE
     )
 }
 
@@ -213,6 +218,7 @@ pub(crate) fn model_snapshot() -> Option<Model> {
         shown_fps: model.shown_fps,
         shown_switches: model.shown_switches,
         shown_light_mode: model.shown_light_mode,
+        shown_update: model.shown_update.clone(),
     })
 }
 

@@ -597,3 +597,53 @@ fn laser_click_toggles_switches_and_merge_preserves_them() {
     assert!(menu.start_with_windows);
     assert!(!menu.show_fps);
 }
+
+#[test]
+fn game_look_segments_stick_laser_persist_and_detect_dot() {
+    use crate::gamelook::GameLookMode;
+    let mut menu = SceneMenu::default();
+    assert_eq!(menu.game_look, GameLookMode::Auto);
+    let mut t = 0u64;
+    open(&mut menu, &mut t);
+    select(&mut menu, Row::GameLook, &mut t);
+    hold_x(&mut menu, 1.0, 1, &mut t);
+    assert_eq!(menu.game_look, GameLookMode::On);
+    hold_x(&mut menu, 1.0, 5, &mut t);
+    assert_eq!(menu.game_look, GameLookMode::Off);
+    hold_x(&mut menu, -1.0, 5, &mut t);
+    assert_eq!(menu.game_look, GameLookMode::Auto);
+
+    let y = row_center_laser_y(Row::GameLook);
+    let (left, right) = crate::scene_widgets::sheet_ui::SEGMENT_SPAN;
+    let seg_x = |i: usize| (left + (right - left) * (i as f32 + 0.5) / 3.0) * MENU_TEX_W as f32;
+    // Label column does not change the selected segment.
+    let label_upd = menu.laser_click(60.0, y);
+    assert!(!label_upd.values_changed);
+    assert_eq!(menu.game_look, GameLookMode::Auto);
+    let on_upd = menu.laser_click(seg_x(1), y);
+    assert!(on_upd.values_changed);
+    assert_eq!(menu.game_look, GameLookMode::On);
+    let off_upd = menu.laser_click(seg_x(2), y);
+    assert!(off_upd.values_changed);
+    assert_eq!(menu.game_look, GameLookMode::Off);
+    menu.laser_hover(seg_x(0), y);
+    assert_eq!(menu.hovered_segment, Some(0));
+
+    // Persistence round-trip & ResetLayout preservation.
+    let pairs = menu.saved_pairs();
+    assert!(pairs.iter().any(|(k, v)| *k == "scene_game_look" && v == "off"));
+    let mut loaded = SceneMenu::default();
+    loaded.load_pairs(|key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str()));
+    assert_eq!(loaded.game_look, GameLookMode::Off);
+    select(&mut menu, Row::ResetLayout, &mut t);
+    pulse(&mut menu, Sample { accept_down: true, ..Sample::default() }, &mut t);
+    assert_eq!(menu.game_look, GameLookMode::Off);
+
+    // Game-detected dot updates revision and bitmap.
+    let rev_before = menu.revision();
+    let before = raster(&menu);
+    menu.sync_game_detected(true);
+    assert_ne!(menu.revision(), rev_before);
+    let after = raster(&menu);
+    assert_ne!(before, after);
+}

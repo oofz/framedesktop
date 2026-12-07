@@ -71,6 +71,9 @@ pub struct SceneMenu {
     pub scale: f32,
     pub sharpen: f32,
     pub gamma: f32,
+    pub game_look: crate::gamelook::GameLookMode,
+    /// Fullscreen game detected on the streamed monitor; marks the Auto segment.
+    pub game_detected: bool,
     pub light_mode: bool,
     pub start_with_windows: bool,
     pub show_fps: bool,
@@ -89,6 +92,8 @@ pub struct SceneMenu {
     /// Row, or theme card on the themes page, under the laser. The stick
     /// selection stays put while the laser moves.
     hovered: Option<usize>,
+    /// Segment under the laser when hovering the Game look row.
+    hovered_segment: Option<usize>,
     /// Laser hovers the top-right Themes chip on the settings sheet.
     themes_hovered: bool,
     /// Laser hovers the top Back bar on the Themes page.
@@ -109,6 +114,8 @@ impl Default for SceneMenu {
             scale: DEFAULT_SCALE,
             sharpen: DEFAULT_SHARPEN,
             gamma: DEFAULT_GAMMA,
+            game_look: crate::gamelook::GameLookMode::Auto,
+            game_detected: false,
             light_mode: false,
             start_with_windows: false,
             show_fps: true,
@@ -123,6 +130,7 @@ impl Default for SceneMenu {
             last_stick_ms: 0,
             sliding: None,
             hovered: None,
+            hovered_segment: None,
             themes_hovered: false,
             back_hovered: false,
         }
@@ -181,6 +189,9 @@ impl SceneMenu {
         if let Some(v) = parse_f32(get("scene_gamma")) {
             self.gamma = v;
         }
+        if let Some(mode) = get("scene_game_look").and_then(crate::gamelook::GameLookMode::from_key) {
+            self.game_look = mode;
+        }
         if let Some(v) = parse_f32(get("scene_theme")) {
             self.theme = v.round().clamp(0.0, (THEME_COUNT - 1) as f32) as u8;
         }
@@ -195,7 +206,7 @@ impl SceneMenu {
         migrate
     }
 
-    pub fn saved_pairs(&self) -> [(&'static str, String); 12] {
+    pub fn saved_pairs(&self) -> [(&'static str, String); 13] {
         [
             ("scene_width_deg", format_compact(self.width_deg)),
             ("scene_distance_m", format_compact(self.distance)),
@@ -207,6 +218,7 @@ impl SceneMenu {
             ("scene_scale", format_compact(self.scale)),
             ("scene_sharpen", format_compact(self.sharpen)),
             ("scene_gamma", format_compact(self.gamma)),
+            ("scene_game_look", self.game_look.key().to_string()),
             ("scene_theme", self.theme.to_string()),
             ("scene_layout", SCENE_LAYOUT.to_string()),
         ]
@@ -356,6 +368,13 @@ impl SceneMenu {
         }
     }
 
+    pub fn sync_game_detected(&mut self, detected: bool) {
+        if self.game_detected != detected {
+            self.game_detected = detected;
+            self.touch();
+        }
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
         let scale = snap_scale(scale);
         if self.scale.to_bits() != scale.to_bits() {
@@ -397,6 +416,21 @@ impl SceneMenu {
         Some(best.index())
     }
 
+    /// Game look segment index under SteamVR laser X pixel, or `None` on the label side.
+    pub fn segment_at(x_px: f32) -> Option<usize> {
+        if !x_px.is_finite() || x_px < 0.0 || x_px >= MENU_TEX_W as f32 {
+            return None;
+        }
+        let frac = x_px / MENU_TEX_W as f32;
+        let (left, right) = crate::scene_widgets::sheet_ui::SEGMENT_SPAN;
+        if !(frac >= left) {
+            return None;
+        }
+        let count = crate::gamelook::GameLookMode::ALL.len();
+        let idx = ((frac - left) / (right - left) * count as f32).floor().max(0.0) as usize;
+        Some(idx.min(count - 1))
+    }
+
     /// Mark the row under the system laser. The runtime draws the pointer.
     pub fn laser_hover(&mut self, x_px: f32, y_px: f32) {
         if !self.open || self.sliding.is_some() {
@@ -406,22 +440,37 @@ impl SceneMenu {
             let back = Self::px_to_dp(x_px, y_px)
                 .is_some_and(|(_, y_dp)| y_dp < crate::scene_widgets::sheet_ui::TOP_BAR_DP);
             let under = if back { None } else { card_at(x_px, y_px).map(usize::from) };
-            self.set_hover_state(under, false, back);
+            self.set_hover_state(under, None, false, back);
         } else {
             let themes = Self::themes_button_at(x_px, y_px);
             let under = if themes { None } else { Self::row_at(x_px, y_px) };
-            self.set_hover_state(under, themes, false);
+            let seg = match under.and_then(|idx| Row::ALL.get(idx).copied()) {
+                Some(Row::GameLook) => Self::segment_at(x_px),
+                _ => None,
+            };
+            self.set_hover_state(under, seg, themes, false);
         }
     }
 
     /// No laser is on the sheet.
     pub fn laser_away(&mut self) {
-        self.set_hover_state(None, false, false);
+        self.set_hover_state(None, None, false, false);
     }
 
-    fn set_hover_state(&mut self, hovered: Option<usize>, themes_hovered: bool, back_hovered: bool) {
-        if self.hovered != hovered || self.themes_hovered != themes_hovered || self.back_hovered != back_hovered {
+    fn set_hover_state(
+        &mut self,
+        hovered: Option<usize>,
+        hovered_segment: Option<usize>,
+        themes_hovered: bool,
+        back_hovered: bool,
+    ) {
+        if self.hovered != hovered
+            || self.hovered_segment != hovered_segment
+            || self.themes_hovered != themes_hovered
+            || self.back_hovered != back_hovered
+        {
             self.hovered = hovered;
+            self.hovered_segment = hovered_segment;
             self.themes_hovered = themes_hovered;
             self.back_hovered = back_hovered;
             self.touch();
@@ -473,6 +522,16 @@ impl SceneMenu {
         }
         let kind = Row::ALL[row];
         match kind {
+            Row::GameLook => {
+                if let Some(seg) = Self::segment_at(x_px) {
+                    let mode = crate::gamelook::GameLookMode::ALL[seg];
+                    if self.game_look != mode {
+                        self.game_look = mode;
+                        update.values_changed = true;
+                        self.touch();
+                    }
+                }
+            }
             Row::LightMode | Row::StartWithWindows | Row::ShowFrameRate => self.toggle_switch(kind, &mut update),
             Row::ResetLayout => {
                 let scale_before = self.scale.to_bits();
@@ -642,7 +701,7 @@ impl SceneMenu {
             Row::Gamma => {
                 update.values_changed = self.assign(lerp(GAMMA_MIN, GAMMA_MAX), |m| &mut m.gamma);
             }
-            Row::LightMode | Row::StartWithWindows | Row::ShowFrameRate | Row::ResetLayout | Row::Back => {}
+            Row::GameLook | Row::LightMode | Row::StartWithWindows | Row::ShowFrameRate | Row::ResetLayout | Row::Back => {}
         }
         update
     }
@@ -689,6 +748,17 @@ impl SceneMenu {
             Row::Gamma => {
                 let next = nudge_range(self.gamma, GAMMA_MIN, GAMMA_MAX, GAMMA_STEP, dir);
                 update.values_changed = self.assign(next, |m| &mut m.gamma);
+            }
+            Row::GameLook => {
+                let modes = crate::gamelook::GameLookMode::ALL;
+                let index = self.game_look.index();
+                let next = if positive { (index + 1).min(modes.len() - 1) } else { index.saturating_sub(1) };
+                let mode = modes[next];
+                if self.game_look != mode {
+                    self.game_look = mode;
+                    update.values_changed = true;
+                    self.touch();
+                }
             }
             Row::LightMode | Row::StartWithWindows | Row::ShowFrameRate | Row::ResetLayout | Row::Back => {}
         }
@@ -760,7 +830,7 @@ fn fraction(menu: &SceneMenu, row: Row) -> Option<f32> {
         Row::Quality => scale_index(menu.scale) as f32 / (SCALES.len() - 1) as f32,
         Row::Sharpen => menu.sharpen,
         Row::Gamma => (menu.gamma - GAMMA_MIN) / (GAMMA_MAX - GAMMA_MIN),
-        Row::LightMode | Row::StartWithWindows | Row::ShowFrameRate | Row::ResetLayout | Row::Back => return None,
+        Row::GameLook | Row::LightMode | Row::StartWithWindows | Row::ShowFrameRate | Row::ResetLayout | Row::Back => return None,
     };
     Some(t.clamp(0.0, 1.0))
 }
@@ -776,6 +846,6 @@ fn row_value(menu: &SceneMenu, row: Row) -> String {
         Row::Quality => quality_label(menu.scale).to_string(),
         Row::Sharpen => format!("{:.0}%", menu.sharpen * 100.0),
         Row::Gamma => format!("{:.2}", menu.gamma),
-        Row::LightMode | Row::StartWithWindows | Row::ShowFrameRate | Row::ResetLayout | Row::Back => String::new(),
+        Row::GameLook | Row::LightMode | Row::StartWithWindows | Row::ShowFrameRate | Row::ResetLayout | Row::Back => String::new(),
     }
 }

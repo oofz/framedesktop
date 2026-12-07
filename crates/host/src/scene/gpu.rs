@@ -75,6 +75,7 @@ pub(super) struct Gpu {
     pub(super) ui_depth: ID3D11DepthStencilState,
     pub(super) stats_srv: Option<ID3D11ShaderResourceView>,
     pub(super) stats_text: String,
+    pub(super) game_look: super::game_look::GameLookPass,
 }
 
 pub(super) struct DesktopTex {
@@ -252,6 +253,7 @@ impl Gpu {
             let blend_desc = ui_blend_desc();
             let mut blend = None;
             device.CreateBlendState(&blend_desc, Some(&mut blend))?;
+            let game_look = super::game_look::GameLookPass::new(device)?;
             Ok(Self {
                 vs: vs.context("vertex shader")?,
                 sky_vs: sky_vs.context("sky vertex shader")?,
@@ -304,6 +306,7 @@ impl Gpu {
                 ui_depth: ui_depth.context("ui depth")?,
                 stats_srv: None,
                 stats_text: String::new(),
+                game_look,
             })
         }
     }

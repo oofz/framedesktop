@@ -63,10 +63,14 @@ fn centered_label(draw: &DrawItem, label: &str, color: u32) {
 
 /// Full-radius 40 dp button with its state layer and keyboard focus ring.
 fn paint_button(draw: &DrawItem, label: &str, container: u32, content: u32) {
+    paint_button_on(draw, label, colors().card, container, content);
+}
+
+fn paint_button_on(draw: &DrawItem, label: &str, bg: usize, container: u32, content: u32) {
     let state = control_state(draw, draw.item_state & ODS_SELECTED != 0);
     unsafe {
         let dpi = GetDpiForWindow(draw.hwnd_item).max(96);
-        let _ = FillRect(draw.hdc, &draw.rc_item, brush(colors().card));
+        let _ = FillRect(draw.hdc, &draw.rc_item, brush(bg));
         let shape = button_shape(draw.rc_item, dpi);
         let radius = (shape.bottom - shape.top) / 2;
         if let Some(gfx) = aa_gfx(draw.hdc) {
@@ -157,6 +161,23 @@ pub(crate) fn paint_settings_tab(draw: &DrawItem) {
     } else {
         paint_button(draw, "Settings", pal.surface_container_high, pal.on_surface);
     }
+}
+
+pub(crate) fn paint_update(draw: &DrawItem) {
+    let pal = m3::current();
+    let state = crate::updater::snapshot();
+    let Some(label) = state.button_label() else {
+        unsafe {
+            let _ = FillRect(draw.hdc, &draw.rc_item, brush(colors().page));
+        }
+        return;
+    };
+    let (container, content) = if state.is_prominent() {
+        (pal.primary, pal.on_primary)
+    } else {
+        (pal.secondary_container, pal.on_secondary_container)
+    };
+    paint_button_on(draw, &label, colors().page, container, content);
 }
 
 pub(crate) fn paint_mode(draw: &DrawItem) {
@@ -442,6 +463,7 @@ pub(crate) fn paint_combo_item(lparam: LPARAM) -> bool {
             ID_ADD_SCREEN | ID_REMOVE_SCREEN | ID_HEADSET_APP => paint_tonal(&draw),
             ID_MODE_SCENE | ID_MODE_STREAM => paint_mode(&draw),
             ID_SETTINGS => paint_settings_tab(&draw),
+            ID_UPDATE => paint_update(&draw),
             _ => paint_switch(&draw),
         }
     });

@@ -1,6 +1,6 @@
 [package]
 name = "framedesktop-host"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Frame Desktop Windows host"
 license = "GPL-3.0-or-later"
@@ -24,7 +24,10 @@ getrandom = "0.2"
 openvr_sys = "2.1.4"
 png = "0.17"
 russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

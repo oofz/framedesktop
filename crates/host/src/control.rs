@@ -299,6 +299,16 @@ fn handle_sealed(mut stream: TcpStream, hub: Arc<ControlHub>) {
         if let Some(text) = crate::state::take_headset_stats_push() {
             let _ = write_control(&mut stream, &send_key, DIR_HOST, &mut send_seq, &text);
         }
+        if crate::state::take_client_vr_yield() {
+            let machine = hub.vr.lock().unwrap();
+            let msg = format!(
+                "cmd=vr_state;state=launching;vrserver={};launch_id={}",
+                u8::from(machine.vrserver_running),
+                machine.launch_id
+            );
+            let _ = write_control(&mut stream, &send_key, DIR_HOST, &mut send_seq, &msg);
+            crate::devlog::action("control vr launching notice sent to headset");
+        }
         // Re-read keys each frame: a session may be (re)derived mid-connection.
         // If the session was torn down, stop rather than seal with no session.
         match current_session_keys(&hub) {

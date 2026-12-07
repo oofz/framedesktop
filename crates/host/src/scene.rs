@@ -18,6 +18,7 @@ use crate::scene_screens::ScreenPose;
 mod beam;
 mod draw;
 mod extras;
+mod game_look;
 mod gpu;
 mod grips;
 mod hands;
@@ -58,7 +59,12 @@ const EYE_MAX_AXIS: u32 = 4096;
 /// Blocks until `stop`. If SteamVR is not up yet, waits and tries again.
 /// A SteamVR quit sets `stop`, so this does not start SteamVR back up.
 /// An automatic return after a game does not start SteamVR either.
-pub fn run(stop: Arc<AtomicBool>, lines: Arc<Mutex<Vec<String>>>, hub: Arc<crate::control::ControlHub>) -> Result<()> {
+pub fn run(
+    stop: Arc<AtomicBool>,
+    lines: Arc<Mutex<Vec<String>>>,
+    hub: Arc<crate::control::ControlHub>,
+    mut sync_dashboard: bool,
+) -> Result<()> {
     while !stop.load(Ordering::Relaxed) {
         if crate::state::scene_return_launch() && !crate::hostsys::steamvr_session_live() {
             crate::devlog::action("steamvr not running, scene return cancelled");
@@ -66,6 +72,10 @@ pub fn run(stop: Arc<AtomicBool>, lines: Arc<Mutex<Vec<String>>>, hub: Arc<crate
         }
         match connect() {
             Ok(vr) => {
+                if sync_dashboard {
+                    sync_dashboard = false;
+                    sync_steam_dashboard(&vr, &stop);
+                }
                 if let Ok(mut guard) = lines.lock() {
                     guard.push("SteamVR connected".into());
                     guard.push("desktop is on the wall ahead".into());
@@ -103,6 +113,48 @@ pub fn run(stop: Arc<AtomicBool>, lines: Arc<Mutex<Vec<String>>>, hub: Arc<crate
         let _ = crate::hostsys::leave_steamvr();
     }
     Ok(())
+}
+
+/// Work around a SteamVR Unified Dashboard startup race on PC-initiated cold
+/// launches where `InitialOverlayToAutoShow` fires before `valve.steam.gamepadui.main`
+/// exists, leaving the main dashboard window hidden (`WasHidden 1`) until an explicit
+/// `ShowDashboard` (`dashboard_visibility_action: Show`) forwards `S->C` to the headset.
+fn sync_steam_dashboard(vr: &Vr, stop: &AtomicBool) {
+    let Ok(key) = c_string("valve.steam.gamepadui.main") else {
+        return;
+    };
+    let (Some(find), Some(show)) = (unsafe { ((*vr.overlay).FindOverlay, (*vr.overlay).ShowDashboard) }) else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut found = false;
+    while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+        let mut handle: sys::VROverlayHandle_t = 0;
+        let err = unsafe { find(key.as_ptr() as *mut _, &mut handle) };
+        if err == sys::EVROverlayError_VROverlayError_None && handle != 0 {
+            found = true;
+            break;
+        }
+        pump_window_messages();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    if !found {
+        crate::devlog::action("scene dashboard sync: valve.steam.gamepadui.main not found");
+        return;
+    }
+    let settle_until = std::time::Instant::now() + Duration::from_millis(800);
+    while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < settle_until {
+        pump_window_messages();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    unsafe { show(key.as_ptr() as *mut _) };
+    crate::devlog::action("scene dashboard sync: ShowDashboard(valve.steam.gamepadui.main)");
 }
 
 /// Standalone process, after this app yielded the scene to a game.
@@ -185,6 +237,8 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
     let mut board = crate::scene_keyboard::Board::default();
     let mut kb_uploaded: (u64, bool) = (u64::MAX, false);
     let mut kb_logged = false;
+    let game_look_tuning = crate::gamelook::Look::load_tuning();
+    let mut game_look_state = crate::gamelook::GameLookState::new();
     if let Some(saved) = hub.settings.lock().ok().and_then(|s| s.get("scene_screens").map(str::to_string)) {
         if let Ok(mut guard) = crate::state::SCENE_SCREENS.lock() {
             if guard.is_empty() {
@@ -226,6 +280,8 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
         }
         let dt = frame_at.elapsed().as_secs_f32().min(0.1);
         frame_at = std::time::Instant::now();
+        let game_detected = crate::gamescope::game_in_front();
+        menu.sync_game_detected(game_detected);
         fps_frames += 1;
         if fps_window.elapsed() >= Duration::from_secs(1) {
             crate::state::SCENE_FPS.store(fps_frames, Ordering::Relaxed);
@@ -521,15 +577,22 @@ fn pump(vr: &Vr, stop: &AtomicBool, hub: &crate::control::ControlHub) -> Result<
         }
         let (meters_w, meters_h) = panel_metres(px_w, px_h, &menu);
         let model = model_matrix(menu.x_m, menu.height, menu.distance, menu.tilt_deg, menu.yaw_deg);
+        let look_base = crate::gamelook::Look {
+            sharpen: menu.sharpen,
+            gamma: menu.gamma,
+            ..game_look_tuning
+        };
+        let look = game_look_state.tick(menu.game_look, game_detected, dt, &look_base);
         draw_and_submit(
             vr,
             &capture,
-            &gpu,
+            &mut gpu,
             desktop.as_ref(),
             &poses,
             model,
             menu.sharpen,
             menu.gamma,
+            look,
             menu.theme,
             started.elapsed().as_secs_f32(),
             open_t,

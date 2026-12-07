@@ -341,10 +341,12 @@ unsafe extern "system" fn wnd_proc(
         WM_COMMAND => {
             let id = wparam.0 & 0xffff;
             let notify = (wparam.0 >> 16) & 0xffff;
-            if notify == BN_CLICKED as usize
-                && (id == hostui::ID_MODE_SCENE as usize || id == hostui::ID_MODE_STREAM as usize)
-            {
-                request_mode_switch(hwnd, id == hostui::ID_MODE_SCENE as usize);
+            if notify == BN_CLICKED as usize && id == hostui::ID_MODE_SCENE as usize {
+                switch_to_steamvr(hwnd);
+                return LRESULT(0);
+            }
+            if notify == BN_CLICKED as usize && id == hostui::ID_MODE_STREAM as usize {
+                request_mode_switch(hwnd, false);
                 return LRESULT(0);
             }
             if notify == BN_CLICKED as usize && id == hostui::ID_HEADSET_APP as usize {
@@ -372,25 +374,7 @@ unsafe extern "system" fn wnd_proc(
                     devlog::action(format!("tray monitor cycle to {next}"));
                 }
                 ID_TRAY_STEAMVR => {
-                    if let Some(state) = user_state(hwnd) {
-                        let accepted = {
-                            let mut machine = state.hub.vr.lock().unwrap();
-                            machine.request_launch(0, Instant::now())
-                        };
-                        let launched = if accepted {
-                            if hostsys::launch_steamvr() {
-                                true
-                            } else {
-                                state.hub.vr.lock().unwrap().on_launch_failed();
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if launched || hostsys::steamvr_session_live() {
-                            request_mode_switch(hwnd, true);
-                        }
-                    }
+                    switch_to_steamvr(hwnd);
                 }
                 ID_TRAY_STARTUP => {
                     if let Some(state) = user_state(hwnd) {
@@ -442,6 +426,37 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn switch_to_steamvr(hwnd: HWND) {
+    let Some(model) = hostui::model_snapshot() else {
+        return;
+    };
+    if !model.overlay && model.scene {
+        return;
+    }
+    if let Some(app_state) = user_state(hwnd) {
+        let accepted = {
+            let mut machine = app_state.hub.vr.lock().unwrap();
+            machine.request_launch(0, Instant::now())
+        };
+        if accepted && !hostsys::launch_steamvr() {
+            app_state.hub.vr.lock().unwrap().on_launch_failed();
+        }
+    }
+    notify_client_vr_launch();
+    request_mode_switch(hwnd, true);
+}
+
+fn notify_client_vr_launch() {
+    if !state::CLIENT_CONNECTED.load(Ordering::Relaxed) {
+        return;
+    }
+    state::request_client_vr_yield();
+    let deadline = Instant::now() + std::time::Duration::from_millis(120);
+    while state::client_vr_yield_pending() && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 

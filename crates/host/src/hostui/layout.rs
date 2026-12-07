@@ -19,8 +19,9 @@ use super::{
     paircode, px, rect, redraw, refresh, remember_fonts, resize_to_client, type_font, widget,
     FIELD_H, FIELD_W, GAP, ID_ADD_SCREEN, ID_AUDIO, ID_ENCODER, ID_FPS, ID_HEADSET_APP,
     ID_LIGHT_MODE, ID_LINK_DEBUG, ID_MODE_SCENE, ID_MODE_STREAM, ID_MONITOR, ID_QUALITY,
-    ID_REMOVE_SCREEN, ID_SETTINGS, ID_STARTUP, ID_STATUS, LABEL_H, LAYOUT, Layout, MARGIN, MODEL,
-    PAD, QUALITY_NAMES, ROW, SECTION, SETTINGS_SHEET_OPEN, SS_CENTERIMAGE, STARTUP_ON,
+    ID_REMOVE_SCREEN, ID_SETTINGS, ID_STARTUP, ID_STATUS, ID_UPDATE, LABEL_H, LAYOUT, Layout,
+    MARGIN, MODEL, PAD, QUALITY_NAMES, ROW, SECTION, SETTINGS_SHEET_OPEN, SS_CENTERIMAGE,
+    STARTUP_ON,
 };
 
 #[derive(Clone)]
@@ -29,14 +30,19 @@ struct SheetGeom {
     width: i32,
     closed_h: i32,
     open_h: i32,
+    closed_update_h: i32,
+    open_update_h: i32,
     btn_x: i32,
     closed_btn_y: i32,
     open_btn_y: i32,
+    closed_update_y: i32,
+    open_update_y: i32,
     main_layout: Layout,
     sheet_layout: Layout,
 }
 
 static SHEET_GEOM: Mutex<Option<SheetGeom>> = Mutex::new(None);
+static UPDATE_BTN_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
     if let Ok(mut model) = MODEL.lock() {
@@ -175,8 +181,16 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
     let closed_btn_y = y + pad;
     cards.push(rect(margin, y, card_w, settings_h));
     tonal_button(hwnd, x, closed_btn_y, field_w, field_h, ID_SETTINGS, "Settings", &body_font);
-    y += settings_h + section;
-    let closed_h = y - section + margin;
+    let closed_footer_y = y + settings_h + gap;
+    let version_text = format!("v{}", crate::updater::current_version());
+    labels.push((rect(x, closed_footer_y, field_w, label_h), version_text.clone()));
+    let closed_h = closed_footer_y + label_h + margin;
+    let closed_update_h = closed_footer_y + field_h + margin;
+
+    tonal_button(hwnd, x, closed_footer_y, field_w, field_h, ID_UPDATE, "", &body_font);
+    if let Some(btn) = child(hwnd, ID_UPDATE) {
+        let _ = unsafe { ShowWindow(btn, SW_HIDE) };
+    }
 
     let show_headset_btn = !scene && !crate::state::OVERLAY_MODE.load(Ordering::Relaxed);
     let general_h = pad
@@ -257,23 +271,30 @@ pub fn install(hwnd: HWND, scene: bool, hub: &std::sync::Arc<ControlHub>) {
     }
     let open_card_y = sheet_y + general_h + section;
     let open_btn_y = open_card_y + pad;
-    let open_h = open_card_y + settings_h + margin;
+    let open_footer_y = open_card_y + settings_h + gap;
+    let open_h = open_footer_y + label_h + margin;
+    let open_update_h = open_footer_y + field_h + margin;
     let main_layout = Layout { cards: cards.clone(), titles: titles.clone(), labels: labels.clone() };
     let sheet_layout = Layout {
         cards: vec![cards[0], general_card, rect(margin, open_card_y, card_w, settings_h)],
         titles: vec![titles[0].clone(), general_title],
-        labels: Vec::new(),
+        labels: vec![(rect(x, open_footer_y, field_w, label_h), version_text)],
     };
     SETTINGS_SHEET_OPEN.store(false, Ordering::Relaxed);
+    UPDATE_BTN_VISIBLE.store(false, Ordering::Relaxed);
     if let Ok(mut geom) = SHEET_GEOM.lock() {
         *geom = Some(SheetGeom {
             dpi,
             width: margin + card_w + margin,
             closed_h,
             open_h,
+            closed_update_h,
+            open_update_h,
             btn_x: x,
             closed_btn_y,
             open_btn_y,
+            closed_update_y: closed_footer_y,
+            open_update_y: open_footer_y,
             main_layout: main_layout.clone(),
             sheet_layout,
         });
@@ -322,6 +343,41 @@ pub(crate) fn apply_sheet_visibility(hwnd: HWND) {
     for id in [ID_LIGHT_MODE, ID_STARTUP, ID_FPS, ID_HEADSET_APP] {
         set(id, open);
     }
+    set(ID_UPDATE, UPDATE_BTN_VISIBLE.load(Ordering::Relaxed));
+}
+
+pub(crate) fn sync_update_footer(hwnd: HWND, visible: bool) {
+    let prev = UPDATE_BTN_VISIBLE.swap(visible, Ordering::Relaxed);
+    if prev == visible {
+        return;
+    }
+    let open = SETTINGS_SHEET_OPEN.load(Ordering::Relaxed);
+    let geom = SHEET_GEOM.lock().ok().and_then(|guard| guard.clone());
+    let Some(geom) = geom else {
+        return;
+    };
+    if let Some(btn) = child(hwnd, ID_UPDATE) {
+        unsafe {
+            let _ = SetWindowPos(
+                btn,
+                None,
+                geom.btn_x,
+                if open { geom.open_update_y } else { geom.closed_update_y },
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(btn, if visible { SW_SHOW } else { SW_HIDE });
+        }
+    }
+    let height = match (open, visible) {
+        (true, true) => geom.open_update_h,
+        (true, false) => geom.open_h,
+        (false, true) => geom.closed_update_h,
+        (false, false) => geom.closed_h,
+    };
+    resize_to_client(hwnd, geom.dpi, geom.width, height);
+    redraw::invalidate_all(hwnd);
 }
 
 pub fn open_headset_app(hwnd: HWND, hub: &std::sync::Arc<ControlHub>) {
@@ -357,7 +413,27 @@ pub(crate) fn toggle_settings_sheet(hwnd: HWND) {
             );
         }
     }
+    let update_visible = UPDATE_BTN_VISIBLE.load(Ordering::Relaxed);
+    if let Some(btn) = child(hwnd, ID_UPDATE) {
+        unsafe {
+            let _ = SetWindowPos(
+                btn,
+                None,
+                geom.btn_x,
+                if open { geom.open_update_y } else { geom.closed_update_y },
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
     apply_sheet_visibility(hwnd);
-    resize_to_client(hwnd, geom.dpi, geom.width, if open { geom.open_h } else { geom.closed_h });
+    let height = match (open, update_visible) {
+        (true, true) => geom.open_update_h,
+        (true, false) => geom.open_h,
+        (false, true) => geom.closed_update_h,
+        (false, false) => geom.closed_h,
+    };
+    resize_to_client(hwnd, geom.dpi, geom.width, height);
     redraw::invalidate_all(hwnd);
 }

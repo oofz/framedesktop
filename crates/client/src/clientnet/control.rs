@@ -234,6 +234,9 @@ pub(super) fn handle_control(text: &str, shared: &Arc<Shared>) {
         Some("vr_state") => {
             if let Some(state) = control_get(text, "state") {
                 *shared.vr_state.lock().unwrap() = state.to_string();
+                if state == "launching" && !shared.steamvr_active.swap(true, Ordering::Relaxed) {
+                    crate::devlog::action("host launching steamvr, client stepping aside");
+                }
             }
             if let Some(running) = control_get(text, "vrserver") {
                 shared.vr_server.store(running == "1", Ordering::Relaxed);
@@ -299,5 +302,18 @@ mod tests {
             "failed launch resumes standalone desktop"
         );
         assert!(shared.want_local_keyframe.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn vr_state_launching_from_host_steps_client_aside() {
+        let shared = Arc::new(Shared::new());
+        assert!(!shared.steamvr_active.load(Ordering::Relaxed));
+        handle_control("cmd=vr_state;state=desktop;vrserver=0;launch_id=0", &shared);
+        assert!(!shared.steamvr_active.load(Ordering::Relaxed));
+        handle_control("cmd=vr_state;state=launching;vrserver=0;launch_id=1", &shared);
+        assert!(
+            shared.steamvr_active.load(Ordering::Relaxed),
+            "PC-initiated SteamVR launch makes standalone client step aside"
+        );
     }
 }

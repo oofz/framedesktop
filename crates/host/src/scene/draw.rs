@@ -25,12 +25,13 @@ use super::{ExtraScreen, FAR_M, NEAR_M};
 pub(super) fn draw_and_submit(
     vr: &Vr,
     capture: &Capture,
-    gpu: &Gpu,
+    gpu: &mut Gpu,
     desktop: Option<&DesktopTex>,
     poses: &[sys::TrackedDevicePose_t],
     model: Mat4,
     sharpen: f32,
     gamma: f32,
+    look: crate::gamelook::Look,
     theme: u8,
     time_s: f32,
     open_t: f32,
@@ -50,6 +51,21 @@ pub(super) fn draw_and_submit(
 ) -> Result<()> {
     let context = &capture.context;
     let head = hmd_matrix(poses);
+    let look_base_srv = if look.mix > 0.0 {
+        if let Some(desktop) = desktop {
+            match gpu.game_look.prepare(&capture.device, context, desktop, &look) {
+                Ok(srv) => Some(srv),
+                Err(err) => {
+                    crate::devlog::error(format!("scene game look prepare: {err:#}"));
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let eyes = gpu.eyes.as_ref().context("eye targets")?;
     let show_menu = open_t > 0.001 && gpu.menu_srv.is_some();
     unsafe {
@@ -133,10 +149,24 @@ pub(super) fn draw_and_submit(
             }
             if let Some(desktop) = desktop {
                 set_mvp(context, gpu, mul(vp, model));
-                set_params(context, gpu, [sharpen, gamma, 0.0, 0.0]);
-                context.PSSetShaderResources(0, Some(&[Some(desktop.view.clone())]));
-                bind_geometry(context, &gpu.panel_vb, &gpu.panel_ib, stride);
-                context.DrawIndexed(gpu.panel_index_count, 0, 0);
+                if let Some(base_srv) = look_base_srv.as_ref() {
+                    context.PSSetShader(&gpu.game_look.composite_ps, None);
+                    context.PSSetConstantBuffers(2, Some(&[Some(gpu.game_look.look_cb.clone())]));
+                    context.PSSetSamplers(1, Some(&[Some(gpu.game_look.linear_sampler.clone())]));
+                    context.PSSetShaderResources(
+                        0,
+                        Some(&[Some(desktop.view.clone()), Some(base_srv.clone())]),
+                    );
+                    bind_geometry(context, &gpu.panel_vb, &gpu.panel_ib, stride);
+                    context.DrawIndexed(gpu.panel_index_count, 0, 0);
+                    context.PSSetShaderResources(1, Some(&[None]));
+                    context.PSSetShader(&gpu.ps, None);
+                } else {
+                    set_params(context, gpu, [sharpen, gamma, 0.0, 0.0]);
+                    context.PSSetShaderResources(0, Some(&[Some(desktop.view.clone())]));
+                    bind_geometry(context, &gpu.panel_vb, &gpu.panel_ib, stride);
+                    context.DrawIndexed(gpu.panel_index_count, 0, 0);
+                }
             }
             if let Some(keyboard) = keyboard.as_ref() {
                 draw_keyboard(context, gpu, vp, stride, keyboard)?;
@@ -247,7 +277,7 @@ pub(super) fn draw_and_submit(
             context.PSSetShader(&gpu.flat_ps, None);
         }
         context.OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
-        context.PSSetShaderResources(0, Some(&[None]));
+        context.PSSetShaderResources(0, Some(&[None, None]));
         context.Flush();
         let submit = (*vr.compositor).Submit.context("Submit missing")?;
         for eye in eyes {

@@ -73,6 +73,11 @@ pub fn raster(menu: &SceneMenu) -> Vec<u8> {
         return crate::scene_widgets::themes_rgba(MENU_TEX_W, MENU_TEX_H, &view, menu.light_mode);
     }
 
+    let modes = crate::gamelook::GameLookMode::ALL;
+    let game_labels: [&str; 3] = modes.map(|mode| mode.label());
+    let game_selected = menu.game_look.index();
+    let game_auto = modes.iter().position(|mode| *mode == crate::gamelook::GameLookMode::Auto);
+
     let sections = SECTIONS
         .iter()
         .map(|section| SectionView {
@@ -87,6 +92,13 @@ pub fn raster(menu: &SceneMenu) -> Vec<u8> {
                     let dragging = menu.sliding == Some(index);
                     let pressed = dragging;
                     let control = match row {
+                        Row::GameLook => RowControl::Segments {
+                            labels: &game_labels,
+                            selected: game_selected,
+                            hovered: if hovered { menu.hovered_segment } else { None },
+                            pressed: false,
+                            dot: game_auto.filter(|_| menu.game_detected),
+                        },
                         Row::LightMode => RowControl::Switch { on: menu.light_mode },
                         Row::StartWithWindows => RowControl::Switch { on: menu.start_with_windows },
                         Row::ShowFrameRate => RowControl::Switch { on: menu.show_fps },

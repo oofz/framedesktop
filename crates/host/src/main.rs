@@ -21,6 +21,9 @@ mod encode;
 mod encstages;
 mod framebudget;
 mod framepipe;
+#[allow(dead_code)]
+#[path = "../../client/src/gamelook.rs"]
+mod gamelook;
 mod gamescope;
 mod headsetinstall;
 mod hostsys;
@@ -52,6 +55,7 @@ mod state;
 mod steamaudio;
 mod stream_loop;
 mod synth;
+mod updater;
 mod vr;
 mod window;
 
@@ -93,6 +97,7 @@ fn run() -> Result<()> {
         devlog::init(&devlog::debug_log_path());
     }
     hostsys::restore_profile_font_smoothing();
+    updater::cleanup_stale();
     // A panic on the capture or net thread was invisible before. Log it with the
     // thread name and location, then fall through to the default abort/print.
     let default_hook = std::panic::take_hook();
@@ -118,6 +123,7 @@ fn run() -> Result<()> {
     let stream_flag = std::env::args().any(|arg| arg == "--stream");
     let resume_scene = std::env::args().any(|arg| arg == "--resume-scene");
     let scene_return = std::env::args().any(|arg| arg == "--scene-return");
+    let sync_dashboard = std::env::args().any(|arg| arg == "--sync-dashboard");
     let session_live = hostsys::steamvr_session_live();
     let (scene_mode, overlay_mode, stream_mode) =
         choose_launch(scene_flag, overlay_arg, stream_flag, session_live);
@@ -252,10 +258,12 @@ fn run() -> Result<()> {
     // Scene and overlay modes do not open the native stream, so they never
     // start control, audio, or microphone injection. SteamVR already carries
     // speakers and the headset mic.
+    if stream_mode || scene_mode {
+        gamescope::spawn();
+    }
     if stream_mode {
         control::spawn_control(hub.clone(), &bind_ip);
         control::spawn_vr_monitor(hub.clone());
-        gamescope::spawn();
         control::spawn_beacon(&bind_ip, host_id, hostsys::computer_name());
         // A code on the window is how a headset pairs, and how a later
         // headset replaces the one stored secret. --dev keeps the built-in key.
@@ -383,6 +391,7 @@ fn run() -> Result<()> {
         state::arm_scene_resume();
         scene::spawn_scene_return_watcher(stop.clone());
     }
+    updater::spawn_check();
     let code = if scene_mode {
         // SteamVR scene init must stay on the main thread (worker threads crash inside vrclient),
         // while the Win32 settings window runs on its own thread so modal Win32 loops (minimize,
@@ -393,7 +402,7 @@ fn run() -> Result<()> {
             .spawn(move || window_loop(&ui_app, true))
             .expect("spawn host-ui thread");
         devlog::action("scene running on the main thread, window on host-ui thread");
-        if let Err(err) = scene::run(app.stop.clone(), app.lines.clone(), app.hub.clone()) {
+        if let Err(err) = scene::run(app.stop.clone(), app.lines.clone(), app.hub.clone(), sync_dashboard) {
             devlog::error(format!("scene error: {err:#}"));
             push(&app.lines, format!("scene error: {err:#}"));
         }
@@ -429,6 +438,11 @@ fn run() -> Result<()> {
             }
             if let Err(err) = relaunch(false) {
                 devlog::error(format!("mode switch failed: {err}"));
+            }
+        }
+        NextProcess::UpdateRestart => {
+            if let Err(err) = relaunch_updated(scene_mode) {
+                devlog::error(format!("update restart failed: {err}"));
             }
         }
         NextProcess::Exit | NextProcess::Stay => {}
@@ -467,6 +481,7 @@ pub(crate) enum NextProcess {
     Exit,
     Scene,
     Stream,
+    UpdateRestart,
 }
 
 /// Where the stream key comes from.
@@ -496,6 +511,7 @@ pub(crate) fn next_process(code: u8) -> NextProcess {
         state::EXIT_TO_STREAM | state::EXIT_STEAMVR_CLOSED | state::EXIT_YIELD_TO_GAME => {
             NextProcess::Stream
         }
+        state::EXIT_UPDATE_RESTART => NextProcess::UpdateRestart,
         _ => NextProcess::Stay,
     }
 }
@@ -511,6 +527,11 @@ fn relaunch(scene: bool) -> std::io::Result<()> {
     }
     if auto_return {
         cmd.arg("--scene-return");
+    } else if scene
+        && state::STEAMVR_ACTIVE.load(Ordering::Relaxed)
+        && !hostsys::steamvr_session_live()
+    {
+        cmd.arg("--sync-dashboard");
     }
     #[cfg(feature = "dev")]
     if devlog::requested() {
@@ -530,6 +551,25 @@ fn relaunch(scene: bool) -> std::io::Result<()> {
         "relaunched standalone"
     };
     devlog::action(note);
+    Ok(())
+}
+
+fn relaunch_updated(scene: bool) -> std::io::Result<()> {
+    let exe = match updater::take_restart_exe() {
+        Some(path) => path,
+        None => std::env::current_exe()?,
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(if scene { "--scene" } else { "--stream" });
+    #[cfg(feature = "dev")]
+    if devlog::requested() {
+        cmd.arg("--dev");
+    }
+    if devlog::debug_requested() {
+        cmd.arg("-debug");
+    }
+    cmd.spawn()?;
+    devlog::action("relaunched updated executable");
     Ok(())
 }
 
